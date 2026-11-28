@@ -371,14 +371,38 @@ export function formatSlackResponseBlocks(response:GwwResponse,opts:WireReplyOpt
       s.output=spillSummary(new TextSource(raw),blob.blob_id,blob.sha256,{maxWireBytes:cap,serialize:trial});
     }else{
       const old=(typeof value==="object"&&value!==null?value:{}) as Record<string,unknown>;
-      const summary={blob_id:blob.blob_id,total_lines:blob.total_lines??old.total_lines??null,total_bytes:blob.size_bytes,sha256:blob.sha256,
-        head_preview:typeof old.head_preview==="string"?old.head_preview:"",
-        tail_preview:typeof old.tail_preview==="string"?old.tail_preview:""};
-      s.output=summary;
-      while(size()>cap&&(summary.head_preview||summary.tail_preview)){
-        const h=Array.from(summary.head_preview),t=Array.from(summary.tail_preview);
-        summary.head_preview=h.slice(0,Math.floor(h.length*.75)).join("");
-        summary.tail_preview=t.slice(Math.ceil(t.length*.25)).join("");
+      const totalLines=typeof blob.total_lines==="number"?blob.total_lines:(typeof old.total_lines==="number"?old.total_lines:null);
+      const totalBytes=blob.size_bytes;
+      const syncCoords=(headPreview:string,tailPreview:string)=>{
+        const h=Buffer.byteLength(headPreview,"utf8");
+        const t=Math.max(h,totalBytes-Buffer.byteLength(tailPreview,"utf8"));
+        const hs=headPreview?new TextSource(headPreview):null;
+        const headEndLine=hs?hs.totalLines:null;
+        const hasGap=h<t;
+        const nextLine=!hasGap?null:(!hs?1:(headPreview.endsWith("\n")?hs.totalLines+1:hs.totalLines));
+        const nextByteOffset=nextLine===null?null:(!hs||headPreview.endsWith("\n")?0:h-hs.lineStart(hs.totalLines));
+        let tailStartLine:number|null=null;
+        if(totalLines!==null&&tailPreview){
+          let nl=0;
+          for(let k=0;k<tailPreview.length-1;k++)if(tailPreview.charCodeAt(k)===10)nl++;
+          tailStartLine=Math.max(1,totalLines-nl);
+        }
+        return {
+          blob_id:blob.blob_id,total_lines:totalLines,total_bytes:totalBytes,sha256:blob.sha256,
+          head_preview:headPreview,tail_preview:tailPreview,
+          head_end_line:headEndLine,head_end_byte:h,
+          next_line:nextLine,next_byte_offset:nextByteOffset,
+          tail_start_line:tailStartLine,tail_start_byte:t,omitted_bytes:Math.max(0,t-h),
+        };
+      };
+      let hp=typeof old.head_preview==="string"?old.head_preview:"";
+      let tp=typeof old.tail_preview==="string"?old.tail_preview:"";
+      s.output=syncCoords(hp,tp);
+      while(size()>cap&&(hp||tp)){
+        const hChars=Array.from(hp),tChars=Array.from(tp);
+        hp=hChars.slice(0,Math.floor(hChars.length*.75)).join("");
+        tp=tChars.slice(Math.ceil(tChars.length*.25)).join("");
+        s.output=syncCoords(hp,tp);
       }
       if(size()>cap)throw new WireBudgetError("Spill metadata exceeds frame allocation: "+s.id);
     }

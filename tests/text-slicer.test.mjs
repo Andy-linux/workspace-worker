@@ -102,6 +102,13 @@ test('dynamic output fixture: original txt + separate meta, bounded head/tail an
     // Storage fixture only: real Worker must retain its existing authorized BlobStore lifecycle.
     writeFileSync(join(folder,'fixture.txt'),input);writeFileSync(join(folder,'fixture.meta.json'),JSON.stringify({sha256:sha(input),total_bytes:input.length,total_lines:s.totalLines}));
     const summary=spillSummary(s,'fixture',sha(input),b);assertWireBudget(b,summary);assert.ok(summary.head_preview.startsWith('HEAD marker'));assert.ok(summary.tail_preview.endsWith('TAIL marker\n'));assert.equal(sha(readFileSync(join(folder,'fixture.txt'))),summary.sha256);
+    assert.ok(summary.head_end_line>=1 && summary.head_end_byte===Buffer.byteLength(summary.head_preview,'utf8'));
+    assert.ok(summary.tail_start_line>summary.head_end_line && summary.tail_start_byte===input.length-Buffer.byteLength(summary.tail_preview,'utf8'));
+    assert.equal(summary.omitted_bytes,summary.tail_start_byte-summary.head_end_byte);
+    const contLines=sliceText(s,{start_line:summary.next_line,byte_offset:summary.next_byte_offset},b);
+    assert.equal(contLines.start_byte,summary.head_end_byte);
+    const contBytes=sliceText(s,{mode:'bytes',byte_offset:summary.head_end_byte},b);
+    assert.equal(contBytes.start_byte,summary.head_end_byte);
     const hit=grepText(s,{pattern:'TARGET UNIQUE LINE',context_lines:2,max_matches:30},b);assertWireBudget(b,hit);assert.equal(hit.matches.length,1);assert.match(hit.matches[0].window.content,/TARGET UNIQUE LINE/);
     assert.deepEqual(readdirSync(folder).sort(),['fixture.meta.json','fixture.txt']);
   }finally{rmSync(folder,{recursive:true,force:true});}
@@ -148,4 +155,25 @@ test('production wire: batch and many share actual frame budget, no recursive bl
 });
 test('production wire: unplanned oversized read fails rather than spilling',()=>{
  assert.throws(()=>formatSlackResponseBlocks(reply([{id:'r',op:'fs.read',status:'succeeded',duration_ms:1,output:'X'.repeat(20000)}]),{...route,materializeBlob:()=>{throw new Error('unexpected materialization')}}),WireBudgetError);
+});
+test('production wire: multi-step shrunk blob summary keeps exact continuation cursors',()=>{
+ const big=Array.from({length:400},(_,i)=>`line-${i+1}-`+'中文🚀'.repeat(8)+'\n').join('');
+ const src=new TextSource(big);
+ const pre=spillSummary(src,'b1',sha(Buffer.from(big)),{maxWireBytes:5000,serialize:v=>JSON.stringify(v)});
+ const makeBlob=(id,stepId)=>({blob_id:id,step_id:stepId,mime_type:'text/plain',encoding:'utf-8',size_bytes:src.totalBytes,total_lines:src.totalLines,sha256:sha(Buffer.from(big)),file_path:'x'});
+ const resp=reply([
+   {id:'s1',op:'script.python',status:'succeeded',duration_ms:1,blob_id:'b1',output:pre},
+   {id:'s2',op:'script.python',status:'succeeded',duration_ms:1,blob_id:'b2',output:{...pre,blob_id:'b2'}},
+ ]);
+ resp.blobs=[makeBlob('b1','s1'),makeBlob('b2','s2')];
+ const packed=formatSlackResponseBlocks(resp,{...route,maxWireBytes:4200}).response;
+ for(const st of packed.steps){
+   const o=st.output;
+   assert.equal(o.head_end_byte,Buffer.byteLength(o.head_preview,'utf8'));
+   assert.equal(o.tail_start_byte,src.totalBytes-Buffer.byteLength(o.tail_preview,'utf8'));
+   assert.equal(o.omitted_bytes,o.tail_start_byte-o.head_end_byte);
+   const cont=sliceText(src,{start_line:o.next_line,byte_offset:o.next_byte_offset},budget());
+   assert.equal(cont.start_byte,o.head_end_byte);
+   if(o.tail_start_line!==null)assert.equal(o.tail_start_line,src.lineAt(o.tail_start_byte));
+ }
 });

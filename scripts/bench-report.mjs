@@ -136,17 +136,21 @@ if (runsPath && fs.existsSync(runsPath)) {
   const sessions = [];
   const open = new Map();
   for (const mk of marks) {
-    const k = `${mk.task_id}:${mk.group}`;
+    const k = mk.run_id ? `run:${mk.run_id}` : `${mk.task_id}:${mk.group}`;
     if (mk.action === "start") open.set(k, mk);
     else if (mk.action === "end" && open.has(k)) {
       const s = open.get(k); open.delete(k);
-      const verdict = [...results].reverse().find(r => r.task_id === mk.task_id && r.group === mk.group) ?? null;
+      const runId = mk.run_id ?? s.run_id ?? null;
+      const verdict = runId
+        ? ([...results].reverse().find(r => r.run_id === runId) ?? null)
+        : ([...results].reverse().find(r => !r.run_id && r.task_id === mk.task_id && r.group === mk.group) ?? null);
       const gwwSlice = mk.group === "gww" ? allReqs.filter(r => r.created_at >= s.ts && r.created_at <= mk.ts) : [];
       const ktSlice = mk.group === "kt" ? allKtCalls.filter(c => c.started_at >= s.ts && c.started_at <= mk.ts) : [];
       sessions.push({
+        ...(runId ? { run_id: runId } : {}),
         task_id: mk.task_id, group: mk.group, wall_ms: mk.ts - s.ts,
         start_iso: s.iso, end_iso: mk.iso,
-        passed: verdict ? verdict.passed : null, canary_hits: verdict ? verdict.canary_hits : null,
+        passed: verdict ? verdict.passed : null, status: verdict ? (verdict.status ?? null) : null, canary_hits: verdict ? verdict.canary_hits : null,
         ...(mk.group === "gww" ? { gww: summarizeGww(gwwSlice) } : { kt: summarizeKt(ktSlice) }),
       });
     }

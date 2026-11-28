@@ -217,3 +217,42 @@ test("NativeRuntime.launchProcess supports arbitrary variadic argv under Windows
     await f.close();
   }
 });
+
+test("bench-report.mjs pairs multi-round sessions strictly by run_id", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gww24-bench-report-"));
+  const dbPath = path.join(root, "worker.db");
+  const runsPath = path.join(root, "runs.jsonl");
+  const resultsPath = path.join(root, "results.jsonl");
+  const db = new StateDb(dbPath);
+  db.close();
+  try {
+    fs.writeFileSync(runsPath, [
+      JSON.stringify({ run_id: "r1-fail", task_id: "Dev-01", group: "gww", action: "start", ts: 1000, iso: "2026-11-28T00:00:01Z" }),
+      JSON.stringify({ run_id: "r1-fail", task_id: "Dev-01", group: "gww", action: "end", ts: 2000, iso: "2026-11-28T00:00:02Z" }),
+      JSON.stringify({ run_id: "r2-pass", task_id: "Dev-01", group: "gww", action: "start", ts: 3000, iso: "2026-11-28T00:00:03Z" }),
+      JSON.stringify({ run_id: "r2-pass", task_id: "Dev-01", group: "gww", action: "end", ts: 4000, iso: "2026-11-28T00:00:04Z" }),
+      JSON.stringify({ run_id: "r3-none", task_id: "Dev-01", group: "gww", action: "start", ts: 5000, iso: "2026-11-28T00:00:05Z" }),
+      JSON.stringify({ run_id: "r3-none", task_id: "Dev-01", group: "gww", action: "end", ts: 6000, iso: "2026-11-28T00:00:06Z" }),
+    ].join("\n") + "\n");
+    fs.writeFileSync(resultsPath, [
+      JSON.stringify({ run_id: "r1-fail", task_id: "Dev-01", group: "gww", passed: false, status: "behavior_fail", canary_hits: null }),
+      JSON.stringify({ run_id: "r2-pass", task_id: "Dev-01", group: "gww", passed: true, status: "pass", canary_hits: null }),
+    ].join("\n") + "\n");
+    const run = await capture(process.execPath, [
+      path.resolve("scripts/bench-report.mjs"),
+      "--db", dbPath, "--logs", path.join(root, "logs"),
+      "--runs", runsPath, "--results", resultsPath,
+    ], process.cwd(), signal());
+    assert.equal(run.code, 0, run.stderr);
+    const report = JSON.parse(run.out.toString("utf8"));
+    assert.equal(report.mode, "paired_sessions");
+    assert.equal(report.sessions.length, 3);
+    assert.deepEqual(report.sessions.map((s: { run_id: string; passed: boolean | null; status: string | null }) => [s.run_id, s.passed, s.status]), [
+      ["r1-fail", false, "behavior_fail"],
+      ["r2-pass", true, "pass"],
+      ["r3-none", null, null],
+    ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

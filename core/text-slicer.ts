@@ -236,15 +236,47 @@ export function grepText(s: TextSource, options: GrepOptions, budget: WireBudget
   assertWireBudget(budget, result);
   return result;
 }
-export interface SpillSummary { blob_id: string; total_lines: number; total_bytes: number; sha256: string; head_preview: string; tail_preview: string; }
+export interface SpillSummary {
+  blob_id: string;
+  total_lines: number;
+  total_bytes: number;
+  sha256: string;
+  head_preview: string;
+  tail_preview: string;
+  head_end_line: number | null;
+  head_end_byte: number;
+  next_line: number | null;
+  next_byte_offset: number | null;
+  tail_start_line: number | null;
+  tail_start_byte: number;
+  omitted_bytes: number;
+}
 /** Call only AFTER the original bytes and hash are durably stored. */
 export function spillSummary(s: TextSource, blobId: string, sha256: string, budget: WireBudget<SpillSummary>): SpillSummary {
-  const base = { blob_id: blobId, total_lines: s.totalLines, total_bytes: s.totalBytes, sha256, head_preview: '', tail_preview: '' };
-  assertWireBudget(budget, base);
+  const make = (h: number, t: number): SpillSummary => {
+    const hasGap = h < t;
+    const nextLine = hasGap ? s.lineAt(h) : null;
+    return {
+      blob_id: blobId,
+      total_lines: s.totalLines,
+      total_bytes: s.totalBytes,
+      sha256,
+      head_preview: s.decode(0, h),
+      tail_preview: s.decode(t, s.totalBytes),
+      head_end_line: h > 0 ? s.lineAt(h - 1) : null,
+      head_end_byte: h,
+      next_line: nextLine,
+      next_byte_offset: nextLine === null ? null : h - s.lineStart(nextLine),
+      tail_start_line: t < s.totalBytes ? s.lineAt(t) : null,
+      tail_start_byte: t,
+      omitted_bytes: Math.max(0, t - h),
+    };
+  };
+  assertWireBudget(budget, make(0, s.totalBytes));
   let head = Math.min(1500, s.totalBytes), tail = Math.min(2000, Math.max(0, s.totalBytes - head));
   while (true) {
     const h = s.floorBoundary(head), t = s.ceilBoundary(Math.max(h, s.totalBytes - tail));
-    const candidate = { ...base, head_preview: s.decode(0, h), tail_preview: s.decode(t, s.totalBytes) };
+    const candidate = make(h, t);
     if (fit(budget, candidate)) return candidate;
     if (head === 0 && tail === 0) throw new WireBudgetError('spill metadata exceeds budget');
     head = Math.floor(head * 0.8); tail = Math.floor(tail * 0.8);
