@@ -138,10 +138,18 @@ for e in m["entries"]:
 
 ---
 
-## 六、高效调用建议
+## 六、启发式工具选择参考（客观特征 · 模型自主决策）
 
-1. **按体量选通道**：1–3 个文件小段精读用 `fs.grep_context` / `fs.read`（< 1s）；一次性审查多个完整大文件（> 20 KB）直接 `fs.bundle_png` 进沙盒分析；准备切换新会话前调 `context.render_png` 固化上下文快照。
-2. **合并同轮步骤**：把互不依赖的只读步骤合并进单条 `steps[]`（设 `"parallel": true`）；改完代码优先用 `dev.edit_verify` 一步完成编辑 + diff + 验证。
-3. **正文简洁**：请求正文只写 1 句目标，不在每条消息重复安全套话；安全边界由本机 `PolicyEngine` 与无损脱敏器统一保障。
+> **设计原则：严格契约、客观描述、启发式引导、自主决策。**  
+> 以下特征仅提供决策依据，**并非强制阈值或固定工作流**。请结合当前任务的信息依赖、数据消费方式与执行成本自主选择工具与聚合粒度；随时可调用 `comm.ping({ include_catalog: true, group? })` 获取本机最新单一真源目录。
 
-v2.4：使用 comm.ping 核对版本与 worker.restart 能力；后台请求首次返回 RUNNING_ASYNC，终态更新原 Slack 回复。fs.read* 支持 if_sha256，git.apply 支持 check 与 github_blob_sha。附件上传并发为 2，排队独立于 HTTP 超时，失败保留 Blob。Windows 可选 tools.python_path。
+| 工具族 | 适用场景 | 优势 | 权衡与边界 | 替代路径 / 实测特征 |
+| --- | --- | --- | --- | --- |
+| **检索与读取** (`fs.read*` / `fs.grep*` / `fs.glob` / `fs.tree` / `git.diff`) | 局部定位、理解函数上下文、核对修改前基线、小文件批读 | 毫秒级直返（`fs.read` ~2ms、`grep_context` ~18ms），直接进入模型上下文，支持双轴切片与 `if_sha256` | 受单帧文本预算（默认 10KB）约束，大量完整源码连续翻页会增加往返次数 | 多文件完整源码送沙盒分析可对比 `fs.bundle_png`；程序化过滤可对比 `script.python` |
+| **文件与补丁变更** (`fs.edit` / `fs.multi_edit` / `fs.write` / `dev.edit_verify` / `git.apply`) | 精确单点/多处原子修改、跨文件统一 diff 补丁应用 | 保留 CRLF/BOM、拒改混合换行、原子写前二次哈希校验；`git.apply` 支持 `check` 预检与 `github_blob_sha` 大补丁上行 | 依赖精确上下文匹配；跨多文件的规律性批量转换用 `script.python` 通常更紧凑 | 规律重构可对比 `script.python`；大补丁（`github_blob_sha`）43KB 实测拉取 591ms |
+| **命令、脚本与构建** (`script.python` / `script.bash` / `build.dotnet` / `build.gradle` / `git.command` / `adb.*`) | 程序化分析、结构化修改、编译测试、环境排障、设备调试 | `script.*` 与 `build.*` 统一走 NativeRuntime（Windows Job Object 防孤儿进程、UTF-8、超 `wait_seconds` 自动转 `RUNNING_ASYNC` 后台、完整 >128KiB 日志进 Blob） | 需生成脚本；若把未知探索与长耗时修改硬塞进单个大脚本，可能延后关键反馈或引发返工 | 确定性独立读操作可用 `steps[]` + `parallel: true` 合并（4 并行只读实测 86ms） |
+| **后台任务控制** (`job.list` / `job.status` / `job.wait` / `job.cancel`) | 查看运行中任务实时尾输出、等待完成或终止进程树 | 走无锁控制快车道，运行中可 via `job.status(tail_lines)` 读实时尾日志，不阻塞并发只读 | 终态由 `chat.update` 原地刷新原消息，仍需主动读线程获取；高频空轮询会增加无效往返 | `job.wait(timeout<=60)` 适合预期很快结束的短等待 |
+| **大数据旁路** (`fs.bundle_png` / `blob.export_png` / `context.render_png` / `blob.*`) | 多文件完整源码或超长日志无损送入沙盒分析、跨会话交接 | 单 PNG 附件无损承载 ≤6 MiB 原文（`gWWd` + SHA-256），消除连续文本分页；附件并发上限 2 且排队不阻塞纯文本回执 | 存在额外的 `slack_read_file` 附件交接与沙盒解包成本，局部精读时未必比文本路径更省时 | 仅查少量报错片段可优先 `blob.grep` / `blob.read(tail_lines)`；封面纯 Node ~15ms |
+
+- **正文简洁**：请求正文仅写 1 句目标，不在每条消息重复安全套话；安全边界由本机 `PolicyEngine` 与无损脱敏器统一保障。
+- **版本特性（v2.4）**：`comm.ping` 核对版本、`capabilities`（含 `tool_catalog`、`build.async`、`worker.restart`）；后台任务首次返回 `RUNNING_ASYNC`，终态原位 `chat.update`；`fs.read*` 支持 `if_sha256`；`git.apply` 支持 `check` 与 `github_blob_sha`；Windows 支持 `tools.python_path` 与自动 Python 探测。

@@ -226,12 +226,18 @@ export class NativeRuntime {
     if (!fs.statSync(cwd).isDirectory()) return invalid("cwd must be a directory");
     const code = required(kind === "bash" ? params.command : params.code, kind === "bash" ? "command" : "code");
     const exe = kind === "bash" ? bashExecutable() : pythonExecutable(this.opts.pythonPath);
+    return this.launchProcess(workspace, exe, ["-c", code], cwd, timeoutMs, signal);
+  }
+
+  launchProcess(workspace: string, exe: string, args: string[], cwd: string, timeoutMs: number, signal: AbortSignal) {
+    const ws = this.opts.db.getWorkspace(workspace);
+    if (!ws || !ws.allow_exec || ws.mode !== "readwrite") throw Error("Execution forbidden on " + workspace);
     const id = crypto.randomUUID();
     const log = path.join(this.dir, id + ".log");
     const writer = fs.createWriteStream(log, { flags: "wx" });
     const cleanupFile = path.join(this.dir, id + ".cleanup");
     const command = this.supervisor ?? exe;
-    const argv = this.supervisor ? [cleanupFile,exe,"-c",code] : ["-c",code];
+    const argv = this.supervisor ? [cleanupFile, exe, ...args] : args;
     const child = spawn(command, argv, { cwd, windowsHide: true, detached: process.platform !== "win32",
       env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" }, stdio: ["ignore", "pipe", "pipe"] });
     let settle!: () => void;

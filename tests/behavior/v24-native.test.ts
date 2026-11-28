@@ -13,6 +13,7 @@ import { BlobStore } from "../../core/blob-store.js";
 import { StepExecutor } from "../../core/executor.js";
 import { applyTextPatch, authorizedGitObject, capture } from "../../core/git-text.js";
 import { ALLOWED_OPS } from "../../shared/protocol.js";
+import { verifyCatalogIntegrity, formatCompactCatalog } from "../../shared/tool-catalog.js";
 
 function fixture() {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"gww24-test-"));
@@ -130,11 +131,29 @@ test("Full >200KiB job log is preserved in BlobStore without 128KiB truncation a
   }
 });
 
-test("Protocol contract consistency: GWW_SLACK_PLAYBOOK documents every ALLOWED_OP without removed KT ops", () => {
+test("Protocol contract consistency: TOOL_CATALOG, ALLOWED_OPS, READONLY_OPS, and Playbook stay in sync", () => {
+  const integrity = verifyCatalogIntegrity();
+  assert.deepEqual(integrity, { missing: [], extra: [], sideEffectMismatch: [] });
+  const compact = formatCompactCatalog();
+  assert.equal(compact.groups.length, 5);
+  assert.ok(Buffer.byteLength(JSON.stringify(compact), "utf8") < 9000, "Compact catalog must fit inside Slack wire budget");
   const playbook = fs.readFileSync(path.resolve("docs/GWW_SLACK_PLAYBOOK.md"), "utf8");
   const section5 = playbook.slice(playbook.indexOf("## 五、"));
   assert.ok(section5.length > 0, "Section 5 quick reference must exist in docs/GWW_SLACK_PLAYBOOK.md");
   const missing = ALLOWED_OPS.filter((op) => !section5.includes(op));
   assert.deepEqual(missing, [], `Missing ALLOWED_OPS in docs/GWW_SLACK_PLAYBOOK.md Section 5: ${missing.join(", ")}`);
   assert.doesNotMatch(playbook, /\bkt\.tools\b|KT-MCP/i, "Playbook must not reference removed KT-MCP/kt.tools");
+});
+
+test("NativeRuntime.launchProcess supports arbitrary variadic argv under Windows Job Object", async () => {
+  const f = fixture();
+  try {
+    const job = f.runtime.launchProcess("fixture", process.execPath, ["-e", "console.log(process.argv.slice(1).join(':'))", "alpha", "beta gamma"], f.dir, 5000, signal());
+    const done = await f.runtime.wait(job.job_id, "fixture", 5000);
+    assert.equal(done.state, "succeeded");
+    assert.equal(done.exit_code, 0);
+    assert.equal(done.output.trim(), "alpha:beta gamma");
+  } finally {
+    await f.close();
+  }
 });

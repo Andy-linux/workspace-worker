@@ -1,4 +1,5 @@
 import { getStepLockPlan } from "../shared/protocol.js";
+import { formatCompactCatalog } from "../shared/tool-catalog.js";
 import { applyTextPatch, authorizedGitObject, githubPatch } from "./git-text.js";
 import { encodePngBundleAsync, MAX_BUNDLE_BYTES, MAX_CONTEXT_BYTES, type BundleEntry } from "./png-bundle.js";
 import { renderPngPages } from "./png-render.js";
@@ -217,12 +218,14 @@ export class StepExecutor {
 
       // Stage-1 pure communication probes (zero workspace side effects)
       if (step.op === "comm.ping") {
+        const includeCatalog = step.params.include_catalog === true;
         return this.ok(step, start, {
           pong: true,
           worker: this.config.worker.name,
           server_time_iso: new Date().toISOString(),
           server_time_ms: Date.now(),
-          runtime:"native",version:workerVersion,capabilities:["job.list","job.status","fs.bundle_png","git.apply","git.cat_file","github_blob_sha",...(process.env.GWW_SUPERVISED === "1" ? ["worker.restart"] : [])],
+          runtime:"native",version:workerVersion,capabilities:["job.list","job.status","fs.bundle_png","git.apply","git.cat_file","github_blob_sha","tool_catalog","build.async",...(process.env.GWW_SUPERVISED === "1" ? ["worker.restart"] : [])],
+          ...(includeCatalog ? { catalog: formatCompactCatalog(step.params.group) } : {}),
         });
       }
 
@@ -711,36 +714,19 @@ export class StepExecutor {
     start: number,
   ): Promise<GwwStepResult> {
     const args = Array.isArray(step.params.args) ? step.params.args.map(String) : [];
-    const cmd =
-      step.op === "build.dotnet"
-        ? fs.existsSync(this.config.tools.dotnet_path)
-          ? this.config.tools.dotnet_path
-          : "dotnet"
-        : path.join(this.cwd(ws,step.params.cwd), "gradlew.bat");
+    const cwd = this.cwd(ws, step.params.cwd);
+    const isGradle = step.op === "build.gradle";
+    const exe = isGradle
+      ? (process.platform === "win32" ? (process.env.ComSpec ?? "cmd.exe") : path.join(cwd, "gradlew"))
+      : (fs.existsSync(this.config.tools.dotnet_path) ? this.config.tools.dotnet_path : "dotnet");
+    const finalArgs = isGradle
+      ? (process.platform === "win32" ? ["/d", "/c", path.join(cwd, "gradlew.bat"), ...(args.length > 0 ? args : ["assembleDebug"])] : (args.length > 0 ? args : ["assembleDebug"]))
+      : (args.length > 0 ? args : ["build"]);
 
-    const finalArgs =
-      step.op === "build.gradle"
-        ? args.length > 0
-          ? args
-          : ["assembleDebug"]
-        : args.length > 0
-          ? args
-          : ["build"];
-
-    const res = await runProcessKillable({
-      command: cmd,
-      args: finalArgs,
-      cwd: this.cwd(ws,step.params.cwd),
-      timeoutMs,
-      signal,
-    });
-    const combined = [res.stdout, res.stderr ? `\n[stderr]\n${res.stderr}` : ""].join("");
-    const status = res.aborted ? "cancelled" : res.timedOut ? "timeout" : res.exitCode === 0 ? "succeeded" : "failed";
-    return this.packageTextResult(requestId, step, start, combined || "(no build output)", {
-      exitCode: res.exitCode,
-      status,
-      error: status === "timeout" ? `Build timed out after ${timeoutMs}ms` : undefined,
-    });
+    const job = this.runtime.launchProcess(ws.workspace_id, exe, finalArgs, cwd, timeoutMs, signal);
+    if (step.params.run_in_background === true) return this.packageJob(requestId, step, start, job);
+    const waitMs = integer(step.wait_seconds, this.config.worker.inline_wait_seconds, 1, this.config.worker.max_step_timeout_seconds, "wait_seconds") * 1000;
+    return this.packageJob(requestId, step, start, await this.runtime.wait(job.job_id, ws.workspace_id, waitMs, signal));
   }
 
   private async runAdbProbe(
@@ -806,7 +792,7 @@ export class StepExecutor {
   packageJob(requestId: string,step: GwwStep,start: number,job: JobView): GwwStepResult {
     const state = job.state;
     const status = step.op === "job.status" || step.op === "job.cancel" || state === "succeeded" ? "succeeded" :
-      state === "running" ? (step.op.startsWith("script.") ? "promoted" : "succeeded") : state === "interrupted" ? "failed" : state;
+      state === "running" ? (step.op.startsWith("script.") || step.op.startsWith("build.") ? "promoted" : "succeeded") : state === "interrupted" ? "failed" : state;
     const {output,stderr,...meta} = job;
     const explicitTail = step.op === "job.status" && step.params.tail_lines !== undefined;
     const truncatedInMem = !explicitTail && this.runtime.hasTruncatedOutput(job.job_id);

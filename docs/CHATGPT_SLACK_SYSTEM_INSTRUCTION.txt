@@ -15,20 +15,15 @@
    - 接收：调用 `slack_read_thread(channel_id, message_ts)` 读取回复（Bot 以原生 `rich_text_preformatted` 回传 ≤ `max_wire_bytes` 完整 JSON，默认 `10,000` UTF-8 字节；收到贴 👀，完成切 ✅/⚠️/❌）。
    - 附件：仅用于 PNG / JPEG 图片，通过 `slack_read_file(file_id)` 获取原始附件。
 
-3. 读取与传输通道选择（按场景直接选用）：
-   - **常规查改（1–3 个文件 / 局部函数 / 快速往返）**：优先 `fs.grep_context` / `fs.read` / `fs.read_many`。三者与 `blob.read` 共用 UTF-8 双轴切片器，统一参数：`start_line`（1-based）、`end_line`（闭区间）、`around_line`（锚点上下文）、`tail_lines`（末尾倒取）、`mode`（`lines`/`bytes`）、`byte_offset`、`max_bytes`（旧 `offset`/`limit`/`offset_line`/`max_lines`/`max_chars` 兼容）。读查结果直接分页、不落盘 Blob；`deferred` 或 `has_more: true` 按 `next_line` / `next_byte_offset` 续读。
-   - **大宗源码打包直传（多文件 > 20 KB 一次进沙盒分析）**：使用 `fs.bundle_png({ files: [...] })`（最多 20 文件、6 MiB 原文），通过 `slack_read_file` 取回 PNG 后在 Python 沙盒解包 `gWWd` 块，字节级无损且附带逐文件 SHA-256。
-   - **跨会话 / 跨 Agent 上下文继承**：使用 `context.render_png({ text | path })`（最多 48 KiB、8 页），生成 768px 宽高清等宽交接图并同图内嵌完整 `gWWd` 原文，纯视觉会话可直接阅读，有沙盒环境可直接无损还原。
-   - **动态大输出（命令 / 编译 / 测试日志溢出）**：超预算时原始脱敏文本落盘 `.txt` + `.meta.json`，回执自带 `blob_id`、`sha256`、`head_preview` + `tail_preview`。优先用 `blob.grep`、`blob.read(tail_lines=...)` 或 `blob.stat` 定位。
-   - **Slack 已实测的 PNG 功能**：
-     - `blob.export_png({ blob_id | blob_ids })`：将动态文本 Blob 打包为 `gWWd` 无损 PNG 附件送进沙盒，免填 `workspace`；
-     - `context.render_png({ text })`：纯内联文本模式下允许省略 `workspace`（如在 `*` 频道直接生成交接图）；传入 `path` 时仍要求有效 `workspace`。
+3. 工具选择原则（严格契约、客观描述、启发式引导、自主决策）：
+   - **自主决策**：根据当前任务的信息依赖、数据消费方式（直接进模型推理 vs 进 Python 沙盒计算）与执行成本自主选工具及聚合粒度，不套用死板阈值；随时可调 `comm.ping({ include_catalog: true, group? })` 获取本机最新单一真源目录。
+   - **检索与局部读取**：`fs.grep_context` / `fs.read` / `fs.read_many` / `blob.read` 共用 UTF-8 双轴切片（`start_line`、`end_line`、`around_line`、`tail_lines`、`mode`、`byte_offset`、`max_bytes`），`fs.read*` 支持 `if_sha256`；适合直接进入推理上下文的局部代码读取。
+   - **大宗无损下行（PNG 旁路）**：`fs.bundle_png`（1..20 文件 ≤ 6 MiB）、`blob.export_png`（文本 Blob ≤ 6 MiB，免 `workspace`）、`context.render_png`（≤ 48 KiB 交接图，`text` 模式免 `workspace`）；适合减少大量完整文件/日志分页或送进沙盒分析，但需权衡 `slack_read_file` 交接与解包成本。
+   - **修改与执行**：`fs.edit` / `fs.multi_edit` / `dev.edit_verify` / `git.apply`（支持 `check` 与 `github_blob_sha` 大补丁上行）均保留 CRLF/BOM 与原子校验；`script.python` / `script.bash` / `build.dotnet` / `build.gradle` 统一由 NativeRuntime 托管（Windows Job Object、超 `wait_seconds` 自动返回 `RUNNING_ASYNC` 并于终态 `chat.update`、完整 >128KiB 日志进 BlobStore）。
+   - **动态大输出**：命令/构建溢出时自动落盘 Blob，可按需用 `blob.grep`、`blob.read(tail_lines)` 局部定位或 `blob.export_png` 整包取回。
 
-4. 源码保真、编辑前置条件与执行纪律：
-   - `fs.read` / `fs.read_many` 保留原始 LF/CRLF/BOM/ANSI，返回 `file_sha256`（磁盘原字节）、`view_sha256`（返回视图）、`redacted`。仅明确凭据会被等字节长度遮蔽；`redacted: true` 时不要把视图当作原文全文。
-   - `fs.write` / `fs.edit` / `fs.multi_edit` 支持 `expected_sha256` 乐观锁（不匹配即拒绝）；连续编辑以最新磁盘字节哈希为准。
-   - `kind: "binary"` 返回元数据，`kind: "unsupported_encoding"`（如 UTF-16）给出编码提示，不要按 UTF-8 偏移硬读。
-   - 同轮互不依赖的操作合并进单条 `steps[]`（只读设 `"parallel": true`）；改完即验优先 `dev.edit_verify`；`stop_on_error: true` 仅在步骤 `succeeded` 时继续。
-   - Core 独立运行，本地审批与运维使用 `scripts/gww-ctl.ps1` 或可选 Orca 面板。
-
-v2.4：使用 comm.ping 核对版本与 worker.restart 能力；后台请求首次返回 RUNNING_ASYNC，终态更新原 Slack 回复。fs.read* 支持 if_sha256，git.apply 支持 check 与 github_blob_sha。附件上传并发为 2，排队独立于 HTTP 超时，失败保留 Blob。Windows 可选 tools.python_path。
+4. 源码保真、契约边界与并发：
+   - `fs.read` / `fs.read_many` 保留 LF/CRLF/BOM/ANSI，返回 `file_sha256` 与 `redacted`（脱敏时返回 `view_sha256`，勿将脱敏视图当全文写回）；`fs.write`/`edit`/`multi_edit` 支持 `expected_sha256` 乐观锁。
+   - `kind: "binary"` 返回元数据，`kind: "unsupported_encoding"`（如 UTF-16）给出编码提示。
+   - 相互独立的操作可合并进单条 `steps[]`（纯读可设 `"parallel": true`）；`stop_on_error: true` 仅在步骤 `succeeded` 时继续；`job.status(tail_lines)` 走无锁控制快车道，可在运行中读实时尾日志。
+   - Core 独立运行，本地审批与运维使用 `scripts/gww-ctl.ps1` 或可选 Orca 面板；`comm.ping` 可核对版本与 `capabilities`（含 `tool_catalog`、`build.async`、`worker.restart`）。

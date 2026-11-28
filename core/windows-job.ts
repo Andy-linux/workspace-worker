@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 const source = String.raw`
 using System;
 using System.IO;
+using System.Linq;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -41,7 +42,7 @@ internal static class GwwJob {
       var l = new Limits(); l.Basic.Flags = 0x2000;
       Check(SetInformationJobObject(j,9,ref l,(uint)Marshal.SizeOf(typeof(Limits))));
       Check(AssignProcessToJobObject(j,GetCurrentProcess()));
-      var cfg = new ProcessStartInfo(args[1], Quote(args[2])+" "+Quote(args[3]));
+      var cfg = new ProcessStartInfo(args[1], string.Join(" ", args.Skip(2).Select(Quote)));
       cfg.UseShellExecute=false;
       using (var child = Process.Start(cfg)) {
         child.WaitForExit();
