@@ -25,8 +25,9 @@ export async function runStepsWithConflictScheduler(opts: {
   prepareStep?: (step:GwwStep)=>Promise<void>;
   untilJobDone?: (jobId:string,release:()=>void)=>void;
   onStepComplete?: (result: GwwStepResult) => void;
+  onStepTiming?: (step: GwwStep, lockWaitMs: number, result: GwwStepResult) => void;
 }): Promise<GwwStepResult[]> {
-  const { steps, parallel, maxParallel, stopOnError, signal, globalLocks, onStepComplete } = opts;
+  const { steps, parallel, maxParallel, stopOnError, signal, globalLocks, onStepComplete, onStepTiming } = opts;
   const executeStep = async(step: GwwStep): Promise<GwwStepResult> => {
     const fail=(error:string):GwwStepResult=>({id:step.id,workspace:step.workspace,op:step.op,status:signal.aborted?"cancelled":"failed",duration_ms:0,error});
     try{await opts.prepareStep?.(step);}catch(err){return fail((err as Error).message);}
@@ -35,15 +36,23 @@ export async function runStepsWithConflictScheduler(opts: {
     const mutex=step.params.mutex;
     if(mutex!==undefined&&(typeof mutex!=="string"||!(/^[a-zA-Z0-9_.:-]{1,120}$/.test(mutex))))return fail("INVALID_ARGUMENT: invalid mutex");
     const locks = (opts.planLocks ?? getStepLockPlan)(step);
-    if (!globalLocks || !locks.length) return opts.executeStep(step);
+    if (!globalLocks || !locks.length) {
+      const r = await opts.executeStep(step);
+      onStepTiming?.(step, 0, r);
+      return r;
+    }
     const gate=new AbortController();
     const t=typeof timeout==="number"?setTimeout(()=>gate.abort(),timeout):undefined;
+    const lockReqAt=Date.now();
+    let lockWaitMs=0;
     let executing=false;
     let yieldPromotion!:(result:GwwStepResult)=>void;
     const promotion=new Promise<GwwStepResult>(resolve=>{yieldPromotion=resolve;});
     const enter=globalLocks.withLocks(locks,AbortSignal.any([signal,gate.signal]),async release=>{
       executing=true;if(t)clearTimeout(t);
+      lockWaitMs=Math.max(0,Date.now()-lockReqAt);
       const r=await opts.executeStep(step,()=>release(k=>k.startsWith("fs_Snap:")));
+      onStepTiming?.(step, lockWaitMs, r);
       if(r.status==="promoted"&&r.job_id&&opts.untilJobDone&&locks.some(k=>k.key.startsWith("mutex:"))){
         release(k=>!k.startsWith("mutex:"));
         for(const lock of locks.filter(k=>k.key.startsWith("mutex:")))globalLocks.setOwner(lock.key,r.job_id);
@@ -57,7 +66,11 @@ export async function runStepsWithConflictScheduler(opts: {
       if(mutex!==undefined && opts.untilJobDone) return await Promise.race([enter,promotion]);
       return await enter;
     }catch(err){
-      if(!executing&&gate.signal.aborted)return {...fail("LOCK_BUSY"),error_detail:{code:"LOCK_BUSY",owner_job_id:locks.map(k=>globalLocks.owner(k.key)).find(Boolean)}};
+      if(!executing&&gate.signal.aborted){
+        const busy={...fail("LOCK_BUSY"),error_detail:{code:"LOCK_BUSY",owner_job_id:locks.map(k=>globalLocks.owner(k.key)).find(Boolean)}};
+        onStepTiming?.(step, Math.max(0, Date.now()-lockReqAt), busy);
+        return busy;
+      }
       return fail((err as Error).message);
     }finally{if(t)clearTimeout(t);}
   };

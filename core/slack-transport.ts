@@ -400,16 +400,23 @@ export class SlackTransport {
     try{return await this.catchupRunning;}finally{this.catchupRunning=undefined;}
   }
 
-  private paceWrite<T>(channelId: string, fn: () => Promise<T>): Promise<T> {
+  private paceWrite<T>(
+    channelId: string,
+    fn: () => Promise<T>,
+    onMetrics?: (m: { paceWaitMs: number; postMs: number }) => void,
+  ): Promise<T> {
+    const enqueuedAt = Date.now();
     const next = (this.writeChains.get(channelId)??Promise.resolve()).then(async () => {
       const now = Date.now();
       const chWait = (this.channelNextWriteAt.get(channelId) ?? 0) - now;
       const glWait = this.globalNextWriteAt - now;
       const waitMs = Math.max(0, chWait, glWait);
       if (waitMs > 0) await sleep(waitMs);
+      const callStart = Date.now();
       try {
         const res = await fn();
         const doneAt = Date.now();
+        onMetrics?.({ paceWaitMs: Math.max(0, callStart - enqueuedAt), postMs: Math.max(0, doneAt - callStart) });
         this.channelNextWriteAt.set(channelId, doneAt + this.config.slack.min_channel_write_gap_ms);
         this.globalNextWriteAt = doneAt + this.config.slack.min_global_write_gap_ms;
         return res;
@@ -450,10 +457,12 @@ export class SlackTransport {
     threadTs?: string,
     blocks?: KnownBlock[],
     marker?:string,
+    onMetrics?: (m: { paceWaitMs: number; postMs: number }) => void,
   ): Promise<{ ts: string | null }> {
     if (!this.webClient) throw new Error("Slack WebClient not initialized");
     const res = await this.paceWrite(channel, () =>
       this.webClient!.chat.postMessage({...slackWirePayload(channel,text,this.config.slack.reply_in_thread?threadTs:undefined,blocks),...(marker?{metadata:{event_type:"gww_receipt",event_payload:{id:marker}}}:{})}),
+      onMetrics,
     );
     return { ts: typeof res.ts === "string" ? res.ts : null };
   }
@@ -551,6 +560,7 @@ export class SlackTransport {
     payload: SlackOutboxReplyPayload,
     revision=1, cardTs:string|null=null, attempts=0,
   ): Promise<{ ts: string | null }> {
+    const deliverStart = Date.now();
     const response: GwwResponse = structuredClone(payload.response);
     const uploadedFiles: GwwSlackFileSummary[] = [...(payload.uploaded_files ?? [])];
     const uploadedShas = new Set(uploadedFiles.map((f) => `${f.step_id ?? ""}:${f.sha256}`));
@@ -564,6 +574,7 @@ export class SlackTransport {
       }, latest.revision);
     };
 
+    const uploadStart = Date.now();
     if (this.config.slack.upload_blobs_to_slack && response.blobs.length > 0) {
       for (const blob of response.blobs) {
         const key = `${blob.step_id}:${blob.sha256}`;
@@ -590,12 +601,14 @@ export class SlackTransport {
         }
       }
     }
+    const uploadMs = Date.now() - uploadStart;
 
     if (uploadedFiles.length > 0) {
       response.slack_files = uploadedFiles;
     }
 
     // B12 invariant: materialize full output into BlobStore BEFORE any Slack response budget trimming!
+    const packStart = Date.now();
     let materializedAnyBlob = false;
     const materializeBlob: BlobMaterializer = ({ requestId, stepId, text, mimeType }) => {
       materializedAnyBlob = true;
@@ -620,7 +633,9 @@ export class SlackTransport {
       },revision);
     }
 
-    if(Buffer.byteLength(serializedSlackWire(formatted,{channelId:payload.channel_id,threadTs:this.config.slack.reply_in_thread?payload.thread_ts:undefined}),"utf8")>this.config.slack.max_wire_bytes)throw new Error("Internal wire budget violation");
+    const wireBytes = Buffer.byteLength(serializedSlackWire(formatted,{channelId:payload.channel_id,threadTs:this.config.slack.reply_in_thread?payload.thread_ts:undefined}),"utf8");
+    const packMs = Date.now() - packStart;
+    if(wireBytes>this.config.slack.max_wire_bytes)throw new Error("Internal wire budget violation");
     // Reconcile a sent post whose response was lost before making any second post.
     const marker=`gww:${outboxId}:${payload.channel_id}`;
     if(!cardTs && this.db.getOutbox(outboxId)?.pending_post) {
@@ -638,13 +653,15 @@ export class SlackTransport {
     }
     if(this.db.getOutbox(outboxId)?.revision!==undefined && this.db.getOutbox(outboxId)?.revision!==revision)return {ts:cardTs};
     let posted:{ts:string|null};
+    let paceWaitMs = 0, postMs = 0;
+    const recordMetrics = (m: { paceWaitMs: number; postMs: number }) => { paceWaitMs = m.paceWaitMs; postMs = m.postMs; };
     if(cardTs) {
-      await this.paceWrite(payload.channel_id,()=>this.webClient!.chat.update({channel:payload.channel_id,ts:cardTs!,text:formatted.text,blocks:formatted.blocks}));
+      await this.paceWrite(payload.channel_id,()=>this.webClient!.chat.update({channel:payload.channel_id,ts:cardTs!,text:formatted.text,blocks:formatted.blocks}), recordMetrics);
       posted={ts:cardTs};
     } else {
       this.db.markSlackPostStarted(outboxId,revision);
       try {
-        posted=await this.postMessage(payload.channel_id,formatted.text,payload.thread_ts,formatted.blocks,marker);
+        posted=await this.postMessage(payload.channel_id,formatted.text,payload.thread_ts,formatted.blocks,marker, recordMetrics);
       }catch(err){
         if(err instanceof SlackRateLimitError || ["ECONNREFUSED","ENOTFOUND","EAI_AGAIN"].includes((err as NodeJS.ErrnoException).code??"") || (err as {data?:{error?:string}}).data?.error) {
           this.db.clearSlackPostStarted(outboxId,revision); throw err;
@@ -659,6 +676,19 @@ export class SlackTransport {
       void this.removeReaction(payload.channel_id,msg,"eyes").then(()=>this.addReaction(payload.channel_id,msg,doneEmoji));
     }
 
+    this.logger.audit("slack.delivery.timing", {
+      request_id: response.request_id,
+      channel_id: payload.channel_id,
+      revision,
+      is_update: Boolean(cardTs),
+      wire_bytes: wireBytes,
+      upload_count: uploadedFiles.length,
+      upload_ms: uploadMs,
+      pack_ms: packMs,
+      pace_wait_ms: paceWaitMs,
+      post_ms: postMs,
+      total_ms: Date.now() - deliverStart,
+    });
     this.logger.log(
       "info",
       `[SLACK REPLY] ${payload.channel_name} req=${response.request_id} status=${response.status} json_chars=${formatted.json.length} files=${uploadedFiles.length} dur=${response.duration_ms}ms`,

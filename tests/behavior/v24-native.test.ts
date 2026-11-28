@@ -9,6 +9,8 @@ import { PolicyEngine } from "../../core/policy.js";
 import { StateDb } from "../../core/state-db.js";
 import { Redactor, AuditLogger } from "../../core/redactor.js";
 import { NativeRuntime } from "../../core/native-runtime.js";
+import { BlobStore } from "../../core/blob-store.js";
+import { StepExecutor } from "../../core/executor.js";
 import { applyTextPatch, authorizedGitObject, capture } from "../../core/git-text.js";
 
 function fixture() {
@@ -86,4 +88,43 @@ test("Git precheck changes no file, exact CRLF/BOM restore, sensitive and mixed-
     assert.deepEqual(await authorizedGitObject(f.policy,f.dir,f.dir,{path:"regular.txt",oid:object},signal()),initial);
     await assert.rejects(authorizedGitObject(f.policy,f.dir,f.dir,{path:"missing.txt",oid:object},signal()),/not associated/);
   }finally{await f.close();}
+});
+
+test("Full >200KiB job log is preserved in BlobStore without 128KiB truncation and scan skips build/venv noise", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gww24-fulllog-"));
+  const dir = path.join(root, "work"), state = path.join(root, "state");
+  fs.mkdirSync(dir);
+  const config = ConfigSchema.parse({ worker: {}, slack: { enabled: false }, github: { repository: "a/b", allowed_authors: ["fixture"] }, tools: { adb_path: "unused", dotnet_path: "unused" }, policy: { sensitive_path_patterns: [".env"] }, blobs: { dir: state }, logging: { state_dir: state, logs_dir: root } });
+  const db = new StateDb(path.join(state, "a.db"));
+  const redactor = new Redactor(), logger = new AuditLogger(root, redactor);
+  const policy = new PolicyEngine({ config, db, logger });
+  const blobs = new BlobStore({ dir: state, maxTotalBytes: config.blobs.max_total_bytes, ttlDays: 7, inlineMaxChars: 2500, db, redactor, logger });
+  db.upsertWorkspace({ workspace_id: "fixture", mode: "readwrite", path: dir, allow_exec: true, created_at: Date.now(), authorized_by: "fixture" });
+  const runtime = new NativeRuntime({ db, policy, stateDir: state });
+  const exec = new StepExecutor({ config, db, runtime, policy, blobStore: blobs, redactor, logger });
+  try {
+    for (const d of [".venv/lib", "build/out", "obj/Debug", "src"]) fs.mkdirSync(path.join(dir, d), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".venv/lib/a.py"), "1");
+    fs.writeFileSync(path.join(dir, "build/out/b.txt"), "1");
+    fs.writeFileSync(path.join(dir, "obj/Debug/c.txt"), "1");
+    fs.writeFileSync(path.join(dir, "src/keep.ts"), "1");
+    const scanned = await runtime.scan("glob", dir, { pattern: "**/*" }, signal());
+    assert.deepEqual(scanned.matches, ["src/keep.ts"]);
+
+    const res = await exec.executeStep("req-fulllog", {
+      id: "big", op: "script.python", workspace: "fixture", wait_seconds: 15,
+      params: { code: "print('FIRST_ERROR_LINE_0001')\nfor i in range(4000): print(f'LINE_{i:05d}_' + 'x'*50)\nprint('FINAL_TAIL_LINE_9999')" },
+    }, signal());
+    assert.equal(res.status, "succeeded");
+    assert.ok(res.blob_id, "Large script output must spill into BlobStore");
+    const stored = blobs.loadTextSource(res.blob_id!).source;
+    const text = stored.decode(0, stored.totalBytes);
+    assert.ok(stored.totalBytes > 220000, `Expected >220KB full log, got ${stored.totalBytes}`);
+    assert.ok(text.includes("FIRST_ERROR_LINE_0001"), "BlobStore must retain head of >128KiB job log");
+    assert.ok(text.includes("FINAL_TAIL_LINE_9999"), "BlobStore must retain tail of >128KiB job log");
+  } finally {
+    await runtime.cancelAllJobs();
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

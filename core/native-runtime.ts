@@ -14,9 +14,13 @@ type Cleanup = "not_needed" | "terminated" | "failed";
 type Job = {
   id: string; workspace: string; child: ChildProcessByStdio<null, Readable, Readable>; log: string;
   state: JobState; code: number | null; complete: boolean; cleanup: Cleanup;
-  stderr: string; output: string; completion: Promise<void>; cancel: () => Promise<void>;
+  stderr: string; output: string; bytesWritten: number; completion: Promise<void>; cancel: () => Promise<void>;
 };
 export type JobView = ReturnType<NativeRuntime["view"]>;
+
+const SCAN_SKIP_DIRS = new Set([".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".gradle", "bin", "obj"]);
+const MAX_RETAINED_FINISHED_JOBS = 64;
+const MAX_FULL_LOG_BYTES = 16 * 1024 * 1024;
 
 const hash = (b: Buffer) => crypto.createHash("sha256").update(b).digest("hex");
 const tail = (s: string) => s.length > 131072 ? s.slice(-131072) : s;
@@ -163,6 +167,38 @@ export class NativeRuntime {
   status(id: unknown, scope?: string, lines?: unknown) {
     return this.view(this.find(id, scope), lines === undefined ? undefined : integer(lines, 100, 1, 10000, "tail_lines"));
   }
+  hasTruncatedOutput(id: string): boolean {
+    const j = this.jobs.get(id);
+    return Boolean(j && j.bytesWritten > 131072);
+  }
+  readFullOutput(id: string, maxBytes = MAX_FULL_LOG_BYTES): string | null {
+    const j = this.jobs.get(id);
+    if (!j || !fs.existsSync(j.log)) return null;
+    try {
+      const stat = fs.statSync(j.log);
+      if (stat.size === 0) return "";
+      if (stat.size <= maxBytes) return fs.readFileSync(j.log, "utf8");
+      const fd = fs.openSync(j.log, "r");
+      try {
+        const headBytes = Math.min(64 * 1024, Math.floor(maxBytes / 4));
+        const tailBytes = maxBytes - headBytes;
+        const headBuf = Buffer.alloc(headBytes);
+        const tailBuf = Buffer.alloc(tailBytes);
+        fs.readSync(fd, headBuf, 0, headBytes, 0);
+        fs.readSync(fd, tailBuf, 0, tailBytes, stat.size - tailBytes);
+        return `${headBuf.toString("utf8")}\n...[omitted ${stat.size - maxBytes} bytes of ${stat.size}B job log]...\n${tailBuf.toString("utf8")}`;
+      } finally { fs.closeSync(fd); }
+    } catch { return null; }
+  }
+  private pruneFinishedJobs(maxRetained = MAX_RETAINED_FINISHED_JOBS) {
+    const finished = [...this.jobs.values()].filter(j => j.state !== "running");
+    const overflow = finished.length - maxRetained;
+    for (let i = 0; i < overflow; i++) {
+      const victim = finished[i]!;
+      this.jobs.delete(victim.id);
+      try { fs.rmSync(victim.log, { force: true }); } catch {}
+    }
+  }
   async wait(id: unknown, scope: string | undefined, ms: number, signal?: AbortSignal) {
     const j = this.find(id, scope);
     const timer = new AbortController();
@@ -207,10 +243,11 @@ export class NativeRuntime {
     let spawnError = false;
     const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
     const job: Job = { id, workspace, child, log, state: "running", code: null, complete: true,
-      cleanup: "not_needed", output: "", stderr: "", completion, cancel: async () => { await stop("cancelled"); } };
+      cleanup: "not_needed", output: "", stderr: "", bytesWritten: 0, completion, cancel: async () => { await stop("cancelled"); } };
     this.jobs.set(id, job);
     const feed = (kind: "stdout" | "stderr", value: string) => {
       if (!value) return;
+      job.bytesWritten += Buffer.byteLength(value, "utf8");
       job.output = tail(job.output + value);
       if (kind === "stderr") job.stderr = tail(job.stderr + value);
       if (!writer.destroyed && !writer.write(value)) {
@@ -253,6 +290,7 @@ export class NativeRuntime {
       job.state = forced ?? (spawnError ? "failed" : job.code === 0 ? "succeeded" : "failed");
       settle();
       for (const listener of this.listeners) listener(this.view(job));
+      this.pruneFinishedJobs();
     };
     const stop = async (reason: "timeout" | "cancelled") => {
       if (finished || forced) { await completion; return; }
@@ -331,7 +369,7 @@ export class NativeRuntime {
       for (const item of items) {
         if (++count % 64 === 0) { signal.throwIfAborted(); await setImmediate(); }
         const full = path.join(dir, item.name);
-        if (item.isSymbolicLink() || item.name === ".git" || item.name === "node_modules" || this.opts.policy.isSensitivePath(full)) continue;
+        if (item.isSymbolicLink() || (item.isDirectory() && SCAN_SKIP_DIRS.has(item.name.toLowerCase())) || this.opts.policy.isSensitivePath(full)) continue;
         const rel = path.relative(root, full).split(path.sep).join("/");
         if (item.isDirectory() && level < depth) dirs.push([full, level + 1]);
         if (kind === "tree" || (item.isFile() && (path.matchesGlob(rel, pattern) || (pattern.startsWith("**/") && path.matchesGlob(rel, pattern.slice(3)))))) matches.push(rel + (item.isDirectory() ? "/" : ""));

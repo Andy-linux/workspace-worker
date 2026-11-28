@@ -783,6 +783,16 @@ export class GwwEngine {
         onStepComplete: (stepRes) => {
           this.emitEvent({ type: "step_event", request_id: req.request_id, step: stepRes });
         },
+        onStepTiming: (step, lockWaitMs, stepRes) => {
+          this.logger.audit("slack.step.timing", {
+            request_id: req.request_id,
+            step_id: step.id,
+            op: step.op,
+            status: stepRes.status,
+            lock_wait_ms: lockWaitMs,
+            duration_ms: stepRes.duration_ms,
+          });
+        },
       });
     } finally {
       this.activeRequests.delete(req.request_id);
@@ -925,6 +935,16 @@ export class GwwEngine {
         executeStep: (step,releaseSnapshot) => this.executor.executeStep(req.request_id, step, abort.signal,releaseSnapshot),
         onStepComplete: (stepRes) => {
           this.emitEvent({ type: "step_event", request_id: req.request_id, step: stepRes });
+        },
+        onStepTiming: (step, lockWaitMs, stepRes) => {
+          this.logger.audit("github.step.timing", {
+            request_id: req.request_id,
+            step_id: step.id,
+            op: step.op,
+            status: stepRes.status,
+            lock_wait_ms: lockWaitMs,
+            duration_ms: stepRes.duration_ms,
+          });
         },
       });
     } finally {

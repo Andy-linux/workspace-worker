@@ -808,8 +808,11 @@ export class StepExecutor {
     const status = step.op === "job.status" || step.op === "job.cancel" || state === "succeeded" ? "succeeded" :
       state === "running" ? (step.op.startsWith("script.") ? "promoted" : "succeeded") : state === "interrupted" ? "failed" : state;
     const {output,stderr,...meta} = job;
-    if (Buffer.byteLength(output) > this.config.blobs.inline_step_max_chars) {
-      const packed = this.packageTextResult(requestId,step,start,output,{status,exitCode:job.exit_code,error:status === "failed" ? `Exited with code ${job.exit_code}` : undefined});
+    const explicitTail = step.op === "job.status" && step.params.tail_lines !== undefined;
+    const truncatedInMem = !explicitTail && this.runtime.hasTruncatedOutput(job.job_id);
+    if (truncatedInMem || Buffer.byteLength(output) > this.config.blobs.inline_step_max_chars) {
+      const fullText = (!explicitTail ? this.runtime.readFullOutput(job.job_id) : null) ?? output;
+      const packed = this.packageTextResult(requestId,step,start,fullText,{status,exitCode:job.exit_code,error:status === "failed" ? `Exited with code ${job.exit_code}` : undefined});
       return {...packed,job_id:job.job_id};
     }
     return {...this.ok(step,start,{...meta,output:this.redactor.redactText(output),stderr:this.redactor.redactText(stderr)},{exit_code:job.exit_code}),status,job_id:job.job_id,
