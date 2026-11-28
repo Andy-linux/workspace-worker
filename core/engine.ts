@@ -750,6 +750,7 @@ export class GwwEngine {
       request_id: req.request_id,
       channel_id: channelId,
       channel_name: channelName,
+      message_ts: params.messageTs,
       thread_ts: threadTs,
       steps: req.steps.length,
       downlink_delay_ms: downlinkDelayMs,

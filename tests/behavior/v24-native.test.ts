@@ -12,6 +12,7 @@ import { NativeRuntime } from "../../core/native-runtime.js";
 import { BlobStore } from "../../core/blob-store.js";
 import { StepExecutor } from "../../core/executor.js";
 import { applyTextPatch, authorizedGitObject, capture } from "../../core/git-text.js";
+import { ALLOWED_OPS } from "../../shared/protocol.js";
 
 function fixture() {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"gww24-test-"));
@@ -127,4 +128,13 @@ test("Full >200KiB job log is preserved in BlobStore without 128KiB truncation a
     db.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("Protocol contract consistency: GWW_SLACK_PLAYBOOK documents every ALLOWED_OP without removed KT ops", () => {
+  const playbook = fs.readFileSync(path.resolve("docs/GWW_SLACK_PLAYBOOK.md"), "utf8");
+  const section5 = playbook.slice(playbook.indexOf("## 五、"));
+  assert.ok(section5.length > 0, "Section 5 quick reference must exist in docs/GWW_SLACK_PLAYBOOK.md");
+  const missing = ALLOWED_OPS.filter((op) => !section5.includes(op));
+  assert.deepEqual(missing, [], `Missing ALLOWED_OPS in docs/GWW_SLACK_PLAYBOOK.md Section 5: ${missing.join(", ")}`);
+  assert.doesNotMatch(playbook, /\bkt\.tools\b|KT-MCP/i, "Playbook must not reference removed KT-MCP/kt.tools");
 });
