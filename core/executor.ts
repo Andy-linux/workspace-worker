@@ -193,7 +193,7 @@ export class StepExecutor {
         const marker = path.join(at,".git");
         if (fs.existsSync(marker)) {
           const stat = fs.statSync(marker);
-          if (stat.isDirectory() || (stat.isFile() && /^gitdir:\\s*.+/m.test(fs.readFileSync(marker,"utf8")))) {
+          if (stat.isDirectory() || (stat.isFile() && /^gitdir:\s*.+/m.test(fs.readFileSync(marker,"utf8")))) {
             return getStepLockPlan(step,path.relative(base,at) || ".");
           }
         }

@@ -97,6 +97,7 @@ export class GwwEngine {
     this.logger = opts.logger;
     this.globalLocks = opts.globalLocks ?? new GlobalResourceLockManager();
     this.repoId = opts.config.github.repository_id;
+    this.paused = opts.db.getMeta("worker_paused") === "1";
     this.executor.runtime.onJobComplete(job => this.finishSlackJob(job.job_id));
   }
 
@@ -200,6 +201,7 @@ export class GwwEngine {
 
   async start(opts?: { skipVerify?: boolean; startLoop?: boolean }): Promise<void> {
     this.stopped = false;
+    this.paused = this.db.getMeta("worker_paused") === "1";
     this.allowBackgroundTimers = opts?.startLoop !== false;
     await this.policy.bootstrapWorkspaces();
 
@@ -307,12 +309,14 @@ export class GwwEngine {
 
   pause(): void {
     this.paused = true;
+    this.db.setMeta("worker_paused", "1");
     this.logger.log("info", "Worker paused by operator");
     this.emitEvent({ type: "telemetry", telemetry: this.getTelemetry() });
   }
 
   resume(): void {
     this.paused = false;
+    this.db.setMeta("worker_paused", "0");
     this.lastActivityAt = Date.now();
     this.logger.log("info", "Worker resumed by operator (Hot tier)");
     this.emitEvent({ type: "telemetry", telemetry: this.getTelemetry() });
@@ -650,12 +654,21 @@ export class GwwEngine {
       const count=next.filter(step=>step.status==="succeeded").length;
       const status:GwwResponse["status"]=next.some(step=>step.status==="cancelled")?"interrupted":
         count===next.length?"succeeded":count?"partial":next.some(step=>step.status==="timeout")?"timeout":"failed";
-      const response=this.executor.prepareWireResponse({...payload.response,status,duration_ms:Date.now()-started,
+      const baseResponse: GwwResponse = {...payload.response,status,duration_ms:Date.now()-started,
         steps:next,blobs:next.flatMap(step=>step.blobs??[]),
-        metrics:{...payload.response.metrics!,steps_succeeded:count,steps_failed:next.filter(s => STEP_FAILURES.has(s.status)).length}},
-        {channelId:payload.channel_id,channelName:payload.channel_name,threadTs:payload.thread_ts});
-      this.db.commitSlackRequestCompletionWithOutbox({request_id:requestId,status,result_json:JSON.stringify(response),
-        response_markdown:"",error_text:null,duration_ms:response.duration_ms,outbox_payload:{...payload,response}});
+        metrics:{...payload.response.metrics!,steps_succeeded:count,steps_failed:next.filter(s => STEP_FAILURES.has(s.status)).length}};
+      let response: GwwResponse;
+      try {
+        response=this.executor.prepareWireResponse(baseResponse,
+          {channelId:payload.channel_id,channelName:payload.channel_name,threadTs:payload.thread_ts});
+      } catch (err) {
+        const msg=this.redactor.redactText(err instanceof Error ? err.message : String(err));
+        this.logger.log("error", `[SLACK] Failed to pack async job response ${requestId}: ${msg}`);
+        response={...baseResponse,status:"failed",steps:next.map(s=>({id:s.id,op:s.op,workspace:s.workspace,status:s.status,duration_ms:s.duration_ms,exit_code:s.exit_code,job_id:s.job_id,blob_id:s.blob_id,error:s.error??msg}))};
+      }
+      const errorText=response.status==="succeeded"?null:(response.steps.find(s=>s.error)?.error??response.status);
+      this.db.commitSlackRequestCompletionWithOutbox({request_id:requestId,status:response.status,result_json:JSON.stringify(response),
+        response_markdown:"",error_text:errorText,duration_ms:response.duration_ms,outbox_payload:{...payload,response}});
       this.emitRequestUpdate(requestId);
       void this.drainOutbox();
     }

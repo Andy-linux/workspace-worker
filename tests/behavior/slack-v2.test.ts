@@ -616,6 +616,11 @@ describe("GWW v2.1 Slack Native Blocks, KT-MCP Status/Offset Fixes & Durable Out
       assert.equal(db.getRequest("slk-while-paused"), undefined, "Paused worker must NOT execute or admit task");
       assert.ok(postedMessages.some((m) => m.text.includes("PAUSED")), "Paused worker must notify caller cleanly");
       assert.equal(engine.isPaused(), true, "Worker must remain paused");
+      const restarted = new GwwEngine({ config: cfg, db, github: noopGithub, policy, blobStore: blobs, executor: exec, redactor, logger });
+      assert.equal(restarted.isPaused(), true, "Paused state must persist across Core restarts");
+      restarted.resume();
+      assert.equal(restarted.isPaused(), false);
+      restarted.stop();
 
       // 6. Crash-restart recovery for a mutating Slack request stuck in 'running'
       db.acceptRequest({
@@ -1021,7 +1026,7 @@ describe("GWW v2.1 Slack Native Blocks, KT-MCP Status/Offset Fixes & Durable Out
     const long = {id:"run",op:"script.python",workspace:"port",wait_seconds:1,
       params:{mutex:"fixture",code:"from pathlib import Path\nimport time\nwhile not Path('enable.txt').exists(): time.sleep(.03)\nprint('finished')"}};
     try {
-      const parts = ["NAI-Utility-Tool/src","NAI-Utility-Tool/tests","NAI-Behavior-Reference","abc","abcd"];
+      const parts = ["NAI-Utility-Tool/src","NAI-Utility-Tool/tests","NAI-Behavior-Reference/src","NAI-Behavior-Reference/tests","abc","abcd"];
       for (const dir of parts) fs.mkdirSync(path.join(subDir,dir),{recursive:true});
       fs.mkdirSync(path.join(subDir,"NAI-Utility-Tool",".git"));
       fs.writeFileSync(path.join(subDir,"NAI-Behavior-Reference",".git"),"gitdir: ../metadata");
@@ -1040,6 +1045,7 @@ describe("GWW v2.1 Slack Native Blocks, KT-MCP Status/Offset Fixes & Durable Out
       };
       await checkPair(".","NAI-Utility-Tool",true);
       await checkPair("NAI-Utility-Tool/src","NAI-Utility-Tool/tests",true);
+      await checkPair("NAI-Behavior-Reference/src","NAI-Behavior-Reference/tests",true);
       await checkPair("NAI-Utility-Tool","NAI-Behavior-Reference",false);
       await checkPair("abc","abcd",false);
       if(process.platform==="win32") await checkPair("ABC","abc",true);
@@ -1108,6 +1114,63 @@ describe("GWW v2.1 Slack Native Blocks, KT-MCP Status/Offset Fixes & Durable Out
       await exec.runtime.cancelAllJobs();
       await engine.drainOutbox();
       engine.stop();
+      db.close();
+    }
+  });
+
+  test("Slack catch-up bounds active threads and aborts immediately on HTTP 429", async () => {
+    const subDir = path.join(tmpDir, "catchup-429-guard");
+    fs.mkdirSync(subDir, { recursive: true });
+    const cfg = makeConfig(subDir);
+    const db = new StateDb(path.join(subDir, "w.db"));
+    const redactor = new Redactor();
+    const logger = new AuditLogger(path.join(subDir, "logs"), redactor);
+    const blobs = new BlobStore({ dir: cfg.blobs.dir, maxTotalBytes: cfg.blobs.max_total_bytes, ttlDays: 7, inlineMaxChars: 2500, db, redactor, logger });
+    db.upsertSlackChannel({ channel_id: "C0000000009", name: "#catchup-test", workspace: "port", updated_at: Date.now() });
+    db.setMeta("slack_last_ts:C0000000009", String(Math.floor(Date.now() / 1000) - 10));
+    for (let i = 0; i < 20; i++) {
+      const ts = `${Math.floor(Date.now() / 1000) - 100 - i}.000100`;
+      db.acceptRequest({
+        request_id: `cu-req-${i}`,
+        session_id: `slack:C0000000009:${ts}`,
+        transport: "slack",
+        channel_id: "C0000000009",
+        channel_name: "#catchup-test",
+        thread_ts: ts,
+        issue_number: 0,
+        comment_id: null,
+        body_sha256: `hash-${i}`,
+        side_effect_class: "readonly",
+        context_markdown: "",
+        payload_json: "{}",
+        discovered_delay_ms: 10,
+      });
+    }
+    assert.equal(db.listSlackTaskThreads("C0000000009", Date.now() - 24 * 3600000, 12).length, 12);
+    let replyCalls = 0;
+    const mockWeb = {
+      conversations: {
+        history: async () => ({ ok: true, messages: [], has_more: false }),
+        replies: async () => {
+          replyCalls++;
+          throw Object.assign(new Error("An API error occurred: ratelimited"), { retryAfter: 10 });
+        },
+      },
+    } as unknown as WebClient;
+    const slack = new SlackTransport({
+      config: cfg,
+      db,
+      blobStore: blobs,
+      redactor,
+      logger,
+      onRequest: async () => ({ protocol: PROTOCOL_VERSION, request_id: "noop", session_id: "noop", thread_issue: 0, worker: "w", status: "succeeded", duration_ms: 0, steps: [], blobs: [] }),
+      webClient: mockWeb,
+    });
+    try {
+      await slack.catchUpMissedMessages();
+      assert.equal(replyCalls, 1, "Catch-up must break immediately on first 429 without hammering remaining threads");
+    } finally {
+      await slack.stop();
       db.close();
     }
   });

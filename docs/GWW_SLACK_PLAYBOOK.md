@@ -126,10 +126,11 @@ for e in m["entries"]:
 ## 五、全量操作速查与无头运维
 
 - **通信探针**：`comm.ping`、`comm.echo(text)`、`comm.probe_files(include_png?, log_mb?)`
+- **工作区与管理**：`workspace.list`、`workspace.overview`、`workspace.status`、`workspace.request_register`、`channel.request_bind`、`worker.restart`
 - **文件读取与检索**：`fs.list`、`fs.tree`、`fs.glob`、`fs.read`、`fs.read_many`、`fs.grep`、`fs.grep_context`
 - **PNG 双模通道**：`fs.bundle_png`、`context.render_png`、`blob.export_png`
-- **文件编辑与构建**：`fs.write`、`fs.edit`、`fs.multi_edit`、`dev.edit_verify`、`git.status`、`git.diff`、`git.log`、`git.command`、`build.dotnet`、`build.gradle`
-- **脚本 / 任务 / ADB**：`script.bash`、`script.python`、`job.status`、`job.wait`、`job.cancel`、`adb.probe`、`adb.command`
+- **文件编辑与构建**：`fs.write`、`fs.edit`、`fs.multi_edit`、`dev.edit_verify`、`git.status`、`git.diff`、`git.cat_file`、`git.apply`、`git.log`、`git.command`、`build.dotnet`、`build.gradle`
+- **脚本 / 任务 / ADB**：`script.bash`、`script.python`、`job.list`、`job.status`、`job.wait`、`job.cancel`、`adb.probe`、`adb.command`
 - **Blob 原语**：`blob.stat`（`blob.info`）、`blob.read`、`blob.grep`、`blob.export_png`
 - **本机无头运维 CLI（无需安装 Orca）**：
   - `scripts/gww-ctl.ps1 status | workspaces | channels | pause | resume | kill [req_id] | approve-workspace <id> | deny-workspace <id> | approve-channel <id> | deny-channel <id>`

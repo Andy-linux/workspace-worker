@@ -329,14 +329,18 @@ export class SlackTransport {
     if (this.stopped || !this.webClient || this.isPaused?.()) return 0;
     if(this.catchupRunning)return this.catchupRunning;
     const run=async()=>{
-      let recovered=0,failed=false;
-      const cutoff=Date.now()-14*86400000;
+      let recovered=0,failed=false,rateLimitedMs=0;
+      const now=Date.now();
+      const cutoff=now-14*86400000;
+      const threadCutoff=now-24*3600000;
       const low=(cutoff/1000).toFixed(6);
-      const latest=(Date.now()/1000).toFixed(6);
+      const latest=(now/1000).toFixed(6);
       this.db.pruneSlackEvents(cutoff);
-      for (const ch of this.db.listSlackChannels()) {
+      let repliesScanned=0;
+      outer: for (const ch of this.db.listSlackChannels()) {
         const channel=ch.channel_id;
-        for (const root of [undefined,...this.db.listSlackTaskThreads(channel,cutoff)]) {
+        for (const root of [undefined,...this.db.listSlackTaskThreads(channel,threadCutoff,12)]) {
+          if(this.stopped)break outer;
           const key=root ? `slack_thread_ts:${channel}:${root}` : `slack_last_ts:${channel}`;
           const previous=this.db.getMeta(key);
           try {
@@ -345,6 +349,8 @@ export class SlackTransport {
               this.db.setMeta(key,seed.messages?.[0]?.ts??latest);
               continue;
             }
+            if (root && repliesScanned > 0) await sleep(250);
+            if (root) repliesScanned++;
             const oldest=previous&&Number(previous)>Number(low)?previous:low;
             let cursor:string|undefined;
             let boundary=latest;
@@ -372,12 +378,19 @@ export class SlackTransport {
             this.db.setMeta(key,latest);
           }catch(err){
             failed=true;
-            this.logger.log("warn",`[SLACK] Catch-up will retry for ${ch.name}: ${(err as Error).message}`);
+            const retrySec=extractRetryAfterSec(err);
+            const msg=(err as Error).message ?? String(err);
+            this.logger.log("warn",`[SLACK] Catch-up will retry for ${ch.name}: ${msg}`);
+            if(retrySec>0 || /rate.?limit|429/i.test(msg)) {
+              rateLimitedMs=Math.max(rateLimitedMs, retrySec>0 ? retrySec*1000 : 15000);
+              break outer;
+            }
           }
         }
       }
       if(failed&&!this.stopped&&!this.catchupTimer) {
-        const delay=Math.min(60000,1000*2**Math.min(6,this.catchupAttempt++));
+        const backoff=Math.min(300000,2000*2**Math.min(8,this.catchupAttempt++));
+        const delay=Math.max(rateLimitedMs,backoff);
         this.catchupTimer=setTimeout(()=>{this.catchupTimer=undefined;void this.catchUpMissedMessages();},delay+Math.floor(Math.random()*250));
         this.catchupTimer.unref();
       } else if(!failed)this.catchupAttempt=0;

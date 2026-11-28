@@ -18,9 +18,7 @@ npm test
 # Configure tokens locally using scripts/set-slack-tokens.ps1.
 npm start
 ```
-Use scripts/core-supervisor.cmd for supervised restart. Set GWW_CONFIG for a non-default configuration path. Never put runtime configuration, credential files, or state/logs in Git.
-
-For an optional real local KT smoke, run $env:GWW_LIVE_KT='1'; npm test (register the GWW checkout in KT first). Standard npm test uses isolated fixtures.
+Use scripts/core-supervisor.cmd for supervised restart. Set GWW_CONFIG for a non-default configuration path. Never put runtime configuration, credential files, or state/logs in Git. Standard npm test uses isolated fixtures and requires no external KT-MCP service.
 
 ## Headless local control
 
@@ -44,7 +42,7 @@ Run scripts/core-supervisor.cmd to enable worker.restart. The supervisor maps ex
 
 ## Read and edit contract
 
-See docs/GWW_SLACK_PLAYBOOK.md. fs.read / fs.read_many / blob.read support bounded UTF-8 line or byte windows. file_sha256 describes original bytes, view_sha256 describes the returned text view; redacted=true means known credential spans were masked without moving UTF-8 byte offsets. Ordinary source, BOM, CRLF and ANSI are preserved. UTF-16 or unknown encodings are identified explicitly; binary files return metadata. Use expected_sha256 on a subsequent edit/write as a precondition. KT's native read-before-write protection remains in force. Use cursors and deferred status to continue reads, not recursive Blob generation.
+See docs/GWW_SLACK_PLAYBOOK.md. fs.read / fs.read_many / blob.read support bounded UTF-8 line or byte windows. file_sha256 describes original bytes, view_sha256 describes the returned text view; redacted=true means known credential spans were masked without moving UTF-8 byte offsets. Ordinary source, BOM, CRLF and ANSI are preserved. UTF-16 or unknown encodings are identified explicitly; binary files return metadata. Use expected_sha256 on a subsequent edit/write as a precondition; GWW's native read-before-write protection remains in force. Use cursors and deferred status to continue reads, not recursive Blob generation.
 
 ## Optional Orca
 

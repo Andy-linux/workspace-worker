@@ -555,8 +555,15 @@ export class StateDb {
     this.db.prepare("UPDATE outbox SET status='dead',last_error=? WHERE id=? AND revision=?").run(error.slice(0,1000),id,revision);
   }
 
-  listSlackTaskThreads(channel:string, cutoff:number): string[] {
-    return (this.db.prepare("SELECT DISTINCT thread_ts FROM requests WHERE channel_id=? AND thread_ts IS NOT NULL AND (created_at>=? OR status IN ('accepted','running','running_async'))").all(channel,cutoff) as {thread_ts:string}[]).map(r=>r.thread_ts);
+  listSlackTaskThreads(channel:string, cutoff:number, limit=12): string[] {
+    return (this.db.prepare(
+      `SELECT thread_ts
+       FROM requests
+       WHERE channel_id=? AND thread_ts IS NOT NULL AND (created_at>=? OR status IN ('accepted','running','running_async'))
+       GROUP BY thread_ts
+       ORDER BY MAX(created_at) DESC
+       LIMIT ?`,
+    ).all(channel,cutoff,limit) as {thread_ts:string}[]).map(r=>r.thread_ts);
   }
 
   pruneSlackEvents(cutoff:number) {
