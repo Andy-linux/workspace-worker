@@ -1,0 +1,27 @@
+{
+  "name": "github-workspace-worker",
+  "version": "2.4.0-dev",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "npm run build && node dist/core/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test dist/tests/behavior/*.test.js tests/text-slicer.test.mjs tests/remote-behavior.test.mjs tests/png-bundle.test.mjs",
+    "replay": "npm run build && node dist/tests/replay/dcr-replay.js",
+    "e2e:github": "npm run build && node dist/tests/e2e/github-live.js"
+  },
+  "dependencies": {
+    "@slack/socket-mode": "^3.2.0",
+    "@slack/web-api": "^8.5.0",
+    "smol-toml": "^1.3.4",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "typescript": "^5.8.3"
+  }
+}

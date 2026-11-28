@@ -1,0 +1,146 @@
+# GWW v2.4 Slack 操作手册（原生运行时 · 双轴切片 + 双模 PNG 通道）
+
+本手册面向接入 **GWW Core（2.4.0-dev）** 的 ChatGPT / 研发 Agent，定义通过 Slack Socket Mode 访问本机受控工作区的完整协议、读取契约与 PNG 双模旁路用法。
+
+> 本文档为仓库通用模板（使用占位符频道与路径）。实机使用时请以本地忽略目录 `docs/local/` 中的实例配置或本机 `config.toml` 为准。
+
+---
+
+## 一、Slack 工具映射与通道架构
+
+| 动作 | ChatGPT Slack 工具 | 说明 |
+| --- | --- | --- |
+| 下发新任务（新建线程） | `slack_send_message` | 传 `channel_id`、`message`，返回 `ts` 作为 `thread_ts` |
+| 同线程追加任务 | `slack_send_message` | 传 `thread_ts` = 线程首条 `ts` |
+| 读取 Worker 回复 | `slack_read_thread` | 传 `channel_id`、`message_ts`（线程首条 `ts`），解析 Bot 原生 JSON 块 |
+| 获取 PNG / JPEG 附件 | `slack_read_file` | 传响应 `slack_files[].file_id`（用于截图、`fs.bundle_png`、`context.render_png`、`blob.export_png`） |
+
+### 频道路由模板
+- **Slack Workspace**: `example.slack.com`（Worker 名称：`worker-name`）
+- **绑定频道示例**：
+  - `C0000000005`（`#ws-project-1`）→ `project-1`（`D:\workspaces\project-1`）
+  - `C0000000001`（`#ws-project-2`）→ `project-2`（`D:\workspaces\project-2`）
+  - `C0000000002`（`#ws-project-3`）→ `project-3`（`D:\workspaces\project-3`）
+  - `C0000000003`（`#ws-f-read`）→ `f-read`（只读浏览）
+  - `C0000000004`（`#ws-control`）→ `*`（综合联调、显式指定 `workspace` 与申请审批）
+- **新增工作区 / 频道绑定**：在 `*` 频道发送 `workspace.request_register` 或 `channel.request_bind`，本机通过无头 CLI `scripts/gww-ctl.ps1 approve-workspace <id>` / `approve-channel <id>`（或可选 Orca 面板）一次性审批后生效。
+- **状态表情**：收到贴 `:eyes:`，完成后切 `:white_check_mark:`（succeeded）/ `:warning:`（partial 或后台 promoted）/ `:x:`（failed/rejected）/ `:octagonal_sign:`（interrupted）。
+
+---
+
+## 二、消息载体与帧预算（Wire Contract）
+
+1. **请求格式**：上方写 1 句简短目标（≤ 25 字），下方放标准 ```` ```json ```` 代码块（支持 `content_b64` / `old_b64` / `new_b64` / `command_b64` / `code_b64` / `text_b64` UTF-8 Base64 备用字段）。
+2. **出站无损 Block Kit**：Worker 通过原生 `rich_text_preformatted`（`mrkdwn: false`）回传完整 JSON，并转义 `\uFEFF`（BOM），完整保留中文、Emoji、`<tag>`、`&`、Windows 路径、引号与 BOM。
+3. **`max_wire_bytes`（默认 `10,000` UTF-8 字节）**：按**完整 Slack Web API JSON 载荷**（含摘要、Block Kit 外壳、JSON 转义和路由字段）精确装箱。
+4. **防递归 Blob 原则**：所有读/查原语（`fs.read`、`fs.read_many`、`fs.grep`、`fs.grep_context`、`blob.read`、`blob.grep`、`blob.stat`）标记为 `spillable: false`，绝不产生递归 Blob；只有动态命令输出超预算时才落盘 Blob。
+
+### 标准请求示例
+
+````markdown
+定位并读取目标函数上下文。
+
+```json
+{
+  "protocol": "gww/1.2",
+  "request_id": "slk-demo-001",
+  "worker": "worker-name",
+  "parallel": true,
+  "stop_on_error": false,
+  "steps": [
+    { "id": "g1", "op": "fs.grep_context", "params": { "pattern": "SelectBucket", "path": "src", "context_lines": 2 } },
+    { "id": "r1", "op": "fs.read", "params": { "path": "README.md", "start_line": 1, "end_line": 60 } }
+  ]
+}
+```
+````
+
+---
+
+## 三、统一文本读取、检索与编辑契约
+
+### 1. 共用 UTF-8 双轴切片参数
+适用于 `fs.read`、`fs.read_many` 单项、`blob.read`：
+
+| 参数 | 说明 |
+| --- | --- |
+| `start_line` / `end_line` | 1-based 闭区间行范围（默认 `start_line: 1`；总行数不计末尾换行空行） |
+| `around_line` + `window_lines` | 将目标行放在窗口约 1/6 处带出前后上下文（默认 `window_lines: 60`） |
+| `tail_lines` | 直接从文件/Blob 末尾倒取最多 N 行（专治编译/测试尾部报错） |
+| `mode` | `"lines"`（默认，每行带 `N \| ` 前缀）或 `"bytes"`（精确源字节 UTF-8 视图） |
+| `byte_offset` | 0-based UTF-8 字符边界偏移（`lines` 模式为 `start_line` 内偏移，`bytes` 模式为文件绝对偏移） |
+| `max_bytes` | 单次窗口字节上限（受帧预算约束） |
+| 兼容旧别名 | `offset`/`offset_line`→`start_line`，`limit`/`max_lines`→行数，`max_chars`→`max_bytes` |
+
+- `around_line`、`tail_lines` 与普通区间互斥。
+- 续读传 `start_line: next_line`、`byte_offset: next_byte_offset`、`end_line: window_end_line`（`bytes` 模式传 `mode: "bytes", byte_offset: next_byte_offset`），直到 `has_more: false`。
+- 单行本身超预算时自动按 UTF-8 边界切片推进（`truncated_line: true`），游标严格前进。
+- `fs.read_many` 最多 20 个文件，在共享帧预算内顺序装填；装不下的文件返回 `{ path, status: "deferred", total_lines, total_bytes }`，按需续读。
+
+### 2. 源码保真、编码探测与乐观锁
+- **字节保真**：`fs.read` / `fs.read_many` 原样保留 LF/CRLF/BOM/ANSI，不对普通 `authorization =` / `secret =` / `api_key =` 代码变量名做误脱敏；仅明确凭据前缀与已注册动态密钥做等字节长度遮蔽。
+- **双哈希字段**：成功文本条目返回 `file_sha256`（磁盘原字节）、`view_sha256`（返回视图）、`redacted`（布尔）。`redacted: true` 时勿将视图当作原文件全文写回。
+- **乐观锁前置条件**：`fs.write` / `fs.edit` / `fs.multi_edit` 可传 `expected_sha256`（64 位十六进制）；不匹配磁盘当前哈希时直接拒绝。
+- **非 UTF-8 与二进制**：`kind: "binary"` 仅返回大小与哈希元数据；`kind: "unsupported_encoding"`（如 UTF-16LE/BE）明确标注编码提示，避免按 UTF-8 偏移硬读。
+- **检索续搜**：`fs.grep` / `fs.grep_context` 按规范化相对路径稳定排序，长行以命中词为中心截取预览；续搜传 `start_path` + `start_line`。
+
+### 3. 动态大输出与 Blob 原语
+- 命令/构建/diff 超预算时，原始脱敏文本落盘为 `<blob_id>.txt`，元数据另存 `<blob_id>.meta.json`，回执自带 `blob_id`、`total_lines`、`total_bytes`、`sha256`、`head_preview` + `tail_preview`。
+- 常用原语：`blob.stat({ blob_id })`（`blob.info` 兼容）、`blob.grep({ blob_id, pattern, context_lines?, max_matches?, start_line? })`、`blob.read({ blob_id, ...window })`。
+
+---
+
+## 四、双模 PNG 通道（大宗只读直传 + 跨会话视觉交接）
+
+PNG 通道作为可选扩展，复用 Slack 原生 PNG 附件链路，在标准 PNG 内嵌入私有安全辅助块 **`gWWd`**（`zlib` 压缩的 `4B 大端 manifest 长度 + UTF-8 JSON manifest + 拼接条目原文`，发送端已规范化剔除 GDI+ 的 `sRGB`/`gAMA`/`pHYs` 块确保附件字节 SHA-256 一致）。
+
+### 1. 已端到端验证的操作
+| 操作 | 参数 | 限制与载体 | 典型用途 |
+| --- | --- | --- | --- |
+| `fs.bundle_png` | `{ files: ["src/A.cs", ...] }` | 1..20 个已授权 UTF-8 文件，总原文 ≤ 6 MiB；`256×96` 信息封面图 + `gWWd` | 一次性将多份完整源码无损送进 ChatGPT Python 沙盒（比多次翻页更快更省上下文） |
+| `context.render_png` | `{ path }` 或 `{ text }`（二选一） | 总原文 ≤ 48 KiB，最多 8 页 `768×1024` / `768×1536` 清晰等宽交接图；**每页均内嵌完整 `gWWd` 原文** | ChatGPT 会话到期开新会话或切换 Agent 时的双模上下文继承（纯视觉直接读，有沙盒无损解包） |
+
+### 2. 实验功能（已完成本地单测，待 Slack 端到端实测验证）
+| 操作 / 能力 | 参数 | 说明与边界 |
+| --- | --- | --- |
+| `blob.export_png` *(实验 · 待端到端验证)* | `{ blob_id }` 或 `{ blob_ids: [...] }` | 将 1..20 个已落盘的文本 Blob（总原文 ≤ 6 MiB）打包为 `256×96` 封面 + `gWWd` 无损 PNG 附件；**免填 `workspace`**，拒绝二进制 Blob，回执带 `experimental: true` |
+| `context.render_png({ text })` 无工作区直出 *(实验 · 待端到端验证)* | `{ text: "# Handoff..." }` | 仅传纯内联 `text`（不读磁盘 `path`）时允许省略 `workspace`（如在 `*` 频道直接生成交接图），回执带 `experimental: true`；传入 `path` 时仍强制要求已授权 `workspace` |
+
+### 3. 接收端 5 行 Python 无损解包参考
+拿到 `slack_read_file` 下载到沙盒的原始 PNG（勿用缩略图）后，运行：
+
+```python
+import struct, zlib, json, hashlib
+b = open("bundle.png", "rb").read(); i = 8
+while b[i+4:i+8] != b"gWWd": i += 12 + struct.unpack_from(">I", b, i)[0]
+v = zlib.decompress(b[i+8:i+8+struct.unpack_from(">I", b, i)[0]])
+n = int.from_bytes(v[:4], "big"); m = json.loads(v[4:4+n]); d = v[4+n:]
+for e in m["entries"]:
+    x = d[e["offset"]:e["offset"]+e["size_bytes"]]
+    assert hashlib.sha256(x).hexdigest() == e["sha256"]
+    print(e["path"], len(x), "redacted=", e["redacted"])
+```
+
+---
+
+## 五、全量操作速查与无头运维
+
+- **通信探针**：`comm.ping`、`comm.echo(text)`、`comm.probe_files(include_png?, log_mb?)`
+- **文件读取与检索**：`fs.list`、`fs.tree`、`fs.glob`、`fs.read`、`fs.read_many`、`fs.grep`、`fs.grep_context`
+- **PNG 双模通道**：`fs.bundle_png`、`context.render_png`、`blob.export_png` *(实验)*
+- **文件编辑与构建**：`fs.write`、`fs.edit`、`fs.multi_edit`、`dev.edit_verify`、`git.status`、`git.diff`、`git.log`、`git.command`、`build.dotnet`、`build.gradle`
+- **脚本 / 任务 / ADB**：`script.bash`、`script.python`、`job.status`、`job.wait`、`job.cancel`、`adb.probe`、`adb.command`
+- **Blob 原语**：`blob.stat`（`blob.info`）、`blob.read`、`blob.grep`、`blob.export_png` *(实验)*
+- **本机无头运维 CLI（无需安装 Orca）**：
+  - `scripts/gww-ctl.ps1 status | workspaces | channels | pause | resume | kill [req_id] | approve-workspace <id> | deny-workspace <id> | approve-channel <id> | deny-channel <id>`
+  - `orca-plugin/` 为纯可选监控与审批面板扩展。
+
+---
+
+## 六、高效调用建议
+
+1. **按体量选通道**：1–3 个文件小段精读用 `fs.grep_context` / `fs.read`（< 1s）；一次性审查多个完整大文件（> 20 KB）直接 `fs.bundle_png` 进沙盒分析；准备切换新会话前调 `context.render_png` 固化上下文快照。
+2. **合并同轮步骤**：把互不依赖的只读步骤合并进单条 `steps[]`（设 `"parallel": true`）；改完代码优先用 `dev.edit_verify` 一步完成编辑 + diff + 验证。
+3. **正文简洁**：请求正文只写 1 句目标，不在每条消息重复安全套话；安全边界由本机 `PolicyEngine` 与无损脱敏器统一保障。
+
+v2.4：使用 comm.ping 核对版本与 worker.restart 能力；后台请求首次返回 RUNNING_ASYNC，终态更新原 Slack 回复。fs.read* 支持 if_sha256，git.apply 支持 check 与 github_blob_sha。附件上传并发为 2，排队独立于 HTTP 超时，失败保留 Blob。Windows 可选 tools.python_path。

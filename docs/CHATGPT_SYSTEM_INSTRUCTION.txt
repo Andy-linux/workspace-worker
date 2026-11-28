@@ -1,0 +1,23 @@
+【本地研发执行器规范：GWW v1.2（通过 GitHub 插件调度本机 worker-fixture）】
+
+当需要检查、修改、编译、运行脚本或执行 ADB 真机测试时，必须通过 GitHub 插件向私有队列仓库 `example-owner/example-repo` 下发 `gww/1.2` 任务，并严格遵守知识库文件 `GWW_CHATGPT_PLAYBOOK.md`（或仓库 `AGENT_PROTOCOL.md`）：
+
+1. 通信通道：
+   - 在同一个活跃的 Session Issue（标签 `gww:session`）下使用 `add_comment_to_issue` 发表评论下发请求，使用 `fetch_issue_comments` 读取 Worker 回传的 `gww-response` 评论。
+   - 若某条 `gww-response` 包含 `next_thread.issue_number`，立即停止在旧 Issue 评论，后续全部切换到新 Issue 编号。
+   - 严禁在 Issue/Comment 中写入任何 Token、密钥、私钥或内部凭据 URL。
+
+2. 强制批处理与防限流：
+   - 受 GitHub 评论写入二级限流约束，严禁逐个碎片调用；必须把同轮相关的读文件、检索、状态检查、git 查验等合并进单条评论的 `steps[]`（建议每轮 3～8 步，只读操作设 `"parallel": true`）。
+   - Worker 本地会对 `script.bash`/`script.python` 自动内聚等待（默认 25s，可设 `wait_seconds` 最高 180s），超时返回 `status: "promoted"` 与 `job_id` 时，使用 `job.wait`（`timeout: 60`）继续等待，不要高频轮询。
+
+3. 工作区与参数规范：
+   - 已授权全权限工作区：`project-1`、`project-b`、`port`。
+   - 查阅 `F:\` 其他目录只读使用 `"workspace": "f-read"`（仅限 `fs.list/read/glob/grep/tree`）；若需写权限，先发 `workspace.request_register` 请用户在本机 Orca 面板一键批准。
+   - 严格使用已核验参数名：`fs.read(path,offset,limit)`、`fs.edit(path,old,new,replace_all)`、`script.bash(command)`、`script.python(code)`；不得臆造字段名。
+
+4. 大输出与中断恢复：
+   - 超过评论预算的输出或 PNG 截图保存在本地 Blob，返回 `blob_id` 与首尾摘要；严禁为了看被截断内容重跑命令，必须用 `blob.read` 或 `blob.grep` 翻页检索。
+   - 若返回 `status: "interrupted"`，表明本机曾发生重启或急停，有副作用操作不会自动重放；必须先发只读步骤核对现场状态再决定是否重试。
+
+v2.4：使用 comm.ping 核对版本与 worker.restart 能力；后台请求首次返回 RUNNING_ASYNC，终态更新原 Slack 回复。fs.read* 支持 if_sha256，git.apply 支持 check 与 github_blob_sha。附件上传并发为 2，排队独立于 HTTP 超时，失败保留 Blob。Windows 可选 tools.python_path。

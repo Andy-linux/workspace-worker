@@ -1,0 +1,83 @@
+{
+  "manifestVersion": 2,
+  "id": "gww-console",
+  "name": "GWW Dispatch Console",
+  "version": "1.2.0",
+  "description": "Local visual request dispatcher, Markdown inspector, rate-limit monitor, and workspace manager for GitHub Workspace Worker (GWW v1.2).",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "gww-console",
+        "title": "GWW Console",
+        "icon": "activity",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "gww-status",
+        "text": "GWW: Offline",
+        "icon": "activity",
+        "tone": "neutral",
+        "tooltip": "GitHub Workspace Worker status (click to poll now)",
+        "command": "gww.pollNow"
+      }
+    ],
+    "commands": [
+      {
+        "id": "gww.pollNow",
+        "title": "GWW: Poll Now (Wake Hot Tier)"
+      },
+      {
+        "id": "gww.togglePause",
+        "title": "GWW: Pause / Resume Worker"
+      },
+      {
+        "id": "gww.killCurrent",
+        "title": "GWW: Emergency Kill Active Task"
+      },
+      {
+        "id": "gww.startCore",
+        "title": "GWW: Start Local Core Daemon"
+      }
+    ],
+    "settings": [
+      {
+        "key": "coreUrl",
+        "title": "GWW Core Control URL",
+        "type": "string",
+        "default": "http://127.0.0.1:8788"
+      },
+      {
+        "key": "coreRoot",
+        "title": "GWW Core Directory",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ]
+}

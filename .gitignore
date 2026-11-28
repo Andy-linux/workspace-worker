@@ -1,0 +1,17 @@
+node_modules/
+dist/
+state/
+logs/
+docs/local/
+.env
+*.local
+orca-plugin/.orca/
+orca-plugin/node_modules/
+
+/config.toml
+
+.local-token
+
+*.dpapi
+
+connection.json

@@ -1,0 +1,52 @@
+# Copy to config.toml and configure locally. Never commit config.toml or state/.
+[worker]
+name = "worker"
+control_host = "127.0.0.1"
+control_port = 8788
+
+[slack]
+enabled = false
+workspace_domain = "example.slack.com"
+app_id = "A0000000000"
+allowed_users = ["U0000000000"]
+max_wire_bytes = 10000
+upload_blobs_to_slack = true
+reply_in_thread = true
+
+[slack.channels.C0000000000]
+name = "#ws-example"
+workspace = "example"
+
+[github]
+enabled = false
+repository = "example-owner/example-repo"
+repository_id = 0
+allowed_authors = ["example-user"]
+
+[tools]
+adb_path = "adb"
+dotnet_path = "dotnet"
+# python_path = "C:/Python313/python.exe"  # optional; GWW_PYTHON_PATH takes precedence
+
+[policy]
+approval_mode = "auto"
+f_drive_readonly_enabled = false
+f_drive_root = 'D:\workspaces'
+allow_remote_workspace_register = false
+sensitive_path_patterns = [".env", ".ssh", ".pem", ".key", ".local-token", "config.toml", "connection.json", "credentials"]
+
+[blobs]
+dir = "state/blobs"
+max_total_bytes = 536870912
+ttl_days = 14
+inline_step_max_chars = 18000
+
+[logging]
+state_dir = "state"
+logs_dir = "logs"
+redact_secrets = true
+
+[workspaces.example]
+path = 'D:\workspaces\example'
+mode = "readwrite"
+allow_exec = true

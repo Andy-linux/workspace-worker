@@ -1,6 +1,6 @@
-# GWW v1.2 Agent Protocol (`Andy-linux/workspace-worker`)
+# GWW v2.4 GitHub Fallback Protocol (`example-owner/example-repo`)
 
-Read this file at the start of a session (`fetch_file`). This private repository is the task queue for the local Windows worker **`andylin`**.
+Read this file at the start of a session (`fetch_file`). This private repository is the task queue for the local Windows worker **`worker-fixture`**.
 
 ## 1. Core Operating Rules (Important!)
 
@@ -29,12 +29,12 @@ Check Lunarium Android workspace status, recent git log, and connected ADB devic
   "protocol": "gww/1.2",
   "request_id": "req-20261127-001",
   "session_id": "lunarium-dev",
-  "worker": "andylin",
+  "worker": "worker-fixture",
   "parallel": true,
   "stop_on_error": false,
   "steps": [
-    { "id": "s1", "op": "workspace.status", "workspace": "lunarium-android" },
-    { "id": "s2", "op": "git.log", "workspace": "lunarium-android", "params": { "limit": 5 } },
+    { "id": "s1", "op": "workspace.status", "workspace": "project-1" },
+    { "id": "s2", "op": "git.log", "workspace": "project-1", "params": { "limit": 5 } },
     { "id": "s3", "op": "adb.probe" }
   ]
 }
@@ -45,12 +45,12 @@ Check Lunarium Android workspace status, recent git log, and connected ADB devic
 
 | Category | Operations | Notes |
 | --- | --- | --- |
-| **Workspace** | `workspace.list`, `workspace.status`, `workspace.request_register` | Authorized workspaces: `lunarium-android`, `nai`, `port`. New workspaces require local Orca approval. |
+| **Workspace** | `workspace.list`, `workspace.status`, `workspace.request_register` | Authorized workspaces: `project-1`, `nai`, `port`. New workspaces require local Orca approval. |
 | **Read (Authorized WS or `f-read`)** | `fs.list`, `fs.read`, `fs.glob`, `fs.grep`, `fs.tree` | Use `"workspace": "f-read"` for read-only inspection anywhere under `F:\`. |
-| **Edit (Authorized WS only)** | `fs.write`, `fs.edit`, `fs.multi_edit` | Backed by KT-MCP; sensitive paths are blocked. |
+| **Edit (Authorized WS only)** | `fs.write`, `fs.edit`, `fs.multi_edit` | Executed by Native Runtime; sensitive paths are blocked. |
 | **Git (Authorized WS only)** | `git.status`, `git.diff`, `git.log`, `git.command` | Runs in the target workspace root. |
 | **Build / ADB** | `build.dotnet`, `build.gradle`, `adb.probe`, `adb.command` | ADB commands are exclusively locked per device serial. |
-| **Script / Jobs (Authorized WS only)** | `script.bash`, `script.python`, `job.status`, `job.wait`, `job.cancel` | Long scripts auto-promote to KT-MCP background jobs after `wait_seconds` (default 25s). |
+| **Script / Jobs (Authorized WS only)** | `script.bash`, `script.python`, `job.status`, `job.wait`, `job.cancel` | Long scripts auto-promote to Native Runtime background jobs after `wait_seconds` (default 25s). |
 | **Blob Paging** | `blob.info`, `blob.read`, `blob.grep` | Inspect large local outputs without re-execution. |
 
 ## 4. Response Format
@@ -59,3 +59,5 @@ The worker replies with a Markdown summary followed by a ` ```gww-response ` JSO
 - `status`: `"succeeded" | "partial" | "failed" | "rejected" | "interrupted"`
 - `steps[]`: per-step `id`, `status`, `duration_ms`, `output`, `blob_id?`, `job_id?`, `error?`
 - `next_thread?`: present when the thread rotated — continue on `next_thread.issue_number`.
+
+Slack is the primary transport; use docs/GWW_SLACK_PLAYBOOK.md for Socket Mode, durable revisions, jobs, and PNG delivery. This file retains the GitHub queue protocol.
