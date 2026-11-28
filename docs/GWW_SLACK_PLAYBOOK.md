@@ -100,11 +100,11 @@ PNG 通道作为可选扩展，复用 Slack 原生 PNG 附件链路，在标准 
 | `fs.bundle_png` | `{ files: ["src/A.cs", ...] }` | 1..20 个已授权 UTF-8 文件，总原文 ≤ 6 MiB；`256×96` 信息封面图 + `gWWd` | 一次性将多份完整源码无损送进 ChatGPT Python 沙盒（比多次翻页更快更省上下文） |
 | `context.render_png` | `{ path }` 或 `{ text }`（二选一） | 总原文 ≤ 48 KiB，最多 8 页 `768×1024` / `768×1536` 清晰等宽交接图；**每页均内嵌完整 `gWWd` 原文** | ChatGPT 会话到期开新会话或切换 Agent 时的双模上下文继承（纯视觉直接读，有沙盒无损解包） |
 
-### 2. 实验功能（已完成本地单测，待 Slack 端到端实测验证）
+### 2. Slack 已实测的 PNG 功能
 | 操作 / 能力 | 参数 | 说明与边界 |
 | --- | --- | --- |
-| `blob.export_png` *(实验 · 待端到端验证)* | `{ blob_id }` 或 `{ blob_ids: [...] }` | 将 1..20 个已落盘的文本 Blob（总原文 ≤ 6 MiB）打包为 `256×96` 封面 + `gWWd` 无损 PNG 附件；**免填 `workspace`**，拒绝二进制 Blob，回执带 `experimental: true` |
-| `context.render_png({ text })` 无工作区直出 *(实验 · 待端到端验证)* | `{ text: "# Handoff..." }` | 仅传纯内联 `text`（不读磁盘 `path`）时允许省略 `workspace`（如在 `*` 频道直接生成交接图），回执带 `experimental: true`；传入 `path` 时仍强制要求已授权 `workspace` |
+| `blob.export_png` | `{ blob_id }` 或 `{ blob_ids: [...] }` | 将 1..20 个已落盘的文本 Blob（总原文 ≤ 6 MiB）打包为 `256×96` 封面 + `gWWd` 无损 PNG 附件；**免填 `workspace`**，拒绝二进制 Blob |
+| `context.render_png({ text })` 无工作区直出 | `{ text: "# Handoff..." }` | 仅传纯内联 `text`（不读磁盘 `path`）时允许省略 `workspace`（如在 `*` 频道直接生成交接图）；传入 `path` 时仍强制要求已授权 `workspace` |
 
 ### 3. 接收端 5 行 Python 无损解包参考
 拿到 `slack_read_file` 下载到沙盒的原始 PNG（勿用缩略图）后，运行：
@@ -127,10 +127,10 @@ for e in m["entries"]:
 
 - **通信探针**：`comm.ping`、`comm.echo(text)`、`comm.probe_files(include_png?, log_mb?)`
 - **文件读取与检索**：`fs.list`、`fs.tree`、`fs.glob`、`fs.read`、`fs.read_many`、`fs.grep`、`fs.grep_context`
-- **PNG 双模通道**：`fs.bundle_png`、`context.render_png`、`blob.export_png` *(实验)*
+- **PNG 双模通道**：`fs.bundle_png`、`context.render_png`、`blob.export_png`
 - **文件编辑与构建**：`fs.write`、`fs.edit`、`fs.multi_edit`、`dev.edit_verify`、`git.status`、`git.diff`、`git.log`、`git.command`、`build.dotnet`、`build.gradle`
 - **脚本 / 任务 / ADB**：`script.bash`、`script.python`、`job.status`、`job.wait`、`job.cancel`、`adb.probe`、`adb.command`
-- **Blob 原语**：`blob.stat`（`blob.info`）、`blob.read`、`blob.grep`、`blob.export_png` *(实验)*
+- **Blob 原语**：`blob.stat`（`blob.info`）、`blob.read`、`blob.grep`、`blob.export_png`
 - **本机无头运维 CLI（无需安装 Orca）**：
   - `scripts/gww-ctl.ps1 status | workspaces | channels | pause | resume | kill [req_id] | approve-workspace <id> | deny-workspace <id> | approve-channel <id> | deny-channel <id>`
   - `orca-plugin/` 为纯可选监控与审批面板扩展。

@@ -923,8 +923,7 @@ export class StepExecutor {
       'v=zlib.decompress(b[i+8:i+8+struct.unpack_from(">I",b,i)[0]]); n=int.from_bytes(v[:4],"big"); m=json.loads(v[4:4+n]); d=v[4+n:]',
       'for e in m["entries"]: x=d[e["offset"]:e["offset"]+e["size_bytes"]]; assert hashlib.sha256(x).hexdigest()==e["sha256"]; print(e["path"],len(x))'
     ].join("\n");
-    const experimental=step.op==="blob.export_png"||(step.op==="context.render_png"&&!step.workspace);
-    return this.ok(step,start,{kind:"png_bundle",mode,...(experimental?{experimental:true}:{}),entry_count:items.length,total_bytes:bytes,payload_sha256:digest,redacted:items.some(e=>e.redacted),page_count:results.length,entries:inline,manifest_in_png:true,pages:results.map((r,i)=>({page_index:i+1,blob_id:blobs[i]!.blob_id,manifest_sha256:r.manifest_sha256})),decoder_python:decoderPython},{blob_id:blobs[0]!.blob_id,blobs});
+    return this.ok(step,start,{kind:"png_bundle",mode,entry_count:items.length,total_bytes:bytes,payload_sha256:digest,redacted:items.some(e=>e.redacted),page_count:results.length,entries:inline,manifest_in_png:true,pages:results.map((r,i)=>({page_index:i+1,blob_id:blobs[i]!.blob_id,manifest_sha256:r.manifest_sha256})),decoder_python:decoderPython},{blob_id:blobs[0]!.blob_id,blobs});
   }
 
   private fileSnapshot(resolved:string):Promise<FileSnapshot> {

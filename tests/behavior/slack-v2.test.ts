@@ -401,7 +401,7 @@ describe("GWW v2.1 Slack Native Blocks, KT-MCP Status/Offset Fixes & Durable Out
       const savedLog = blobs.saveText({ requestId: "req-blob-png", stepId: "log", text: "line1\0nul\nline2\n中文\n", mimeType: "text/plain" });
       const blobPng = await exec.executeStep("req-blob-png", { id: "bp", op: "blob.export_png", params: { blob_id: savedLog.blob.blob_id } }, new AbortController().signal);
       assert.equal(blobPng.status, "succeeded", blobPng.error);
-      assert.equal((blobPng.output as { experimental?: boolean }).experimental, true);
+      assert.equal((blobPng.output as { experimental?: boolean }).experimental, undefined);
       const blobPngRow = blobs.getInfo(blobPng.blob_id!);
       assert.ok(blobPngRow);
       const decodedBlobPng = decodePngBundle(fs.readFileSync(blobPngRow!.file_path));
@@ -413,7 +413,7 @@ describe("GWW v2.1 Slack Native Blocks, KT-MCP Status/Offset Fixes & Durable Out
       assert.notEqual(binaryExport.status, "succeeded");
       const textOnlyCtx = await exec.executeStep("req-ctx-text", { id: "ct", op: "context.render_png", params: { text: "# Handoff\n中文上下文\n" } }, new AbortController().signal);
       assert.equal(textOnlyCtx.status, "succeeded", textOnlyCtx.error);
-      assert.equal((textOnlyCtx.output as { experimental?: boolean }).experimental, true);
+      assert.equal((textOnlyCtx.output as { experimental?: boolean }).experimental, undefined);
       const textOnlyRow = blobs.getInfo(textOnlyCtx.blob_id!);
       assert.ok(textOnlyRow);
       assert.equal(decodePngBundle(fs.readFileSync(textOnlyRow!.file_path)).entries[0]?.data.toString("utf8"), "# Handoff\n中文上下文\n");

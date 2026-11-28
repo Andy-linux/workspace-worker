@@ -60,7 +60,7 @@ Explicit read-only PNG operations reuse path authorization and lossless credenti
 
 - `fs.bundle_png`: `params.files = ["src/Example.cs", "log.txt"]`. 1..20 authorized UTF-8 files, up to 6 MiB. A 256×96 cover displays count, size and concatenated payload SHA-256; the full manifest and per-entry hashes are embedded in the `gWWd` ancillary chunk.
 - `context.render_png`: exactly one of `params.text` (Markdown string) or `params.path` (authorized UTF-8 document). Up to 48 KiB and 8 readable pages at 768×1024 or 768×1536 using Windows GDI+ (`Consolas` + `Microsoft YaHei UI`). Every page embeds the complete lossless original in `gWWd`.
-- **Experimental (unit-tested, pending live Slack E2E verification)**:
+- **Verified on Slack**:
   - `blob.export_png`: `params.blob_id` or `params.blob_ids` (1..20 stored UTF-8 text blobs, up to 6 MiB, no `workspace` required; rejects binary blobs).
   - `context.render_png({ text })` without `workspace`: pure inline Markdown mode may omit `workspace` (e.g. from a `*` control channel); `params.path` still requires an authorized `workspace`.
 - Both modes use the existing Slack PNG attachment channel. GDI+ `sRGB`/`gAMA`/`pHYs` metadata is normalized before hashing so Slack attachment bytes keep an identical SHA-256 end-to-end. Always read the original attachment via `slack_read_file` (not thumbnails).

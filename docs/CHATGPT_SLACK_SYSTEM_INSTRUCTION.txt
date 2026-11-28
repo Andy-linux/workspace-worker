@@ -20,7 +20,7 @@
    - **大宗源码打包直传（多文件 > 20 KB 一次进沙盒分析）**：使用 `fs.bundle_png({ files: [...] })`（最多 20 文件、6 MiB 原文），通过 `slack_read_file` 取回 PNG 后在 Python 沙盒解包 `gWWd` 块，字节级无损且附带逐文件 SHA-256。
    - **跨会话 / 跨 Agent 上下文继承**：使用 `context.render_png({ text | path })`（最多 48 KiB、8 页），生成 768px 宽高清等宽交接图并同图内嵌完整 `gWWd` 原文，纯视觉会话可直接阅读，有沙盒环境可直接无损还原。
    - **动态大输出（命令 / 编译 / 测试日志溢出）**：超预算时原始脱敏文本落盘 `.txt` + `.meta.json`，回执自带 `blob_id`、`sha256`、`head_preview` + `tail_preview`。优先用 `blob.grep`、`blob.read(tail_lines=...)` 或 `blob.stat` 定位。
-   - **实验功能（待 Slack 端到端实测验证）**：
+   - **Slack 已实测的 PNG 功能**：
      - `blob.export_png({ blob_id | blob_ids })`：将动态文本 Blob 打包为 `gWWd` 无损 PNG 附件送进沙盒，免填 `workspace`；
      - `context.render_png({ text })`：纯内联文本模式下允许省略 `workspace`（如在 `*` 频道直接生成交接图）；传入 `path` 时仍要求有效 `workspace`。
 
