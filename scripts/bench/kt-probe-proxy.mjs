@@ -73,6 +73,24 @@ const server = http.createServer((req, res) => {
       });
     });
     proxyReq.on("error", (err) => {
+      const finishedAt = Date.now();
+      if (method) {
+        fs.appendFileSync(outFile, JSON.stringify({
+          iso: new Date(startedAt).toISOString(),
+          started_at: startedAt,
+          finished_at: finishedAt,
+          duration_ms: finishedAt - startedAt,
+          ttfb_ms: null,
+          status_code: 502,
+          rpc_method: method,
+          rpc_id: rpcId,
+          tool,
+          req_bytes: reqBuf.length,
+          res_bytes: 0,
+          is_error: true,
+          error: err.message,
+        }) + "\n", "utf8");
+      }
       res.writeHead(502, { "content-type": "text/plain" });
       res.end("KT probe proxy upstream error: " + err.message);
     });

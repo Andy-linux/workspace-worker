@@ -12,8 +12,9 @@ import { NativeRuntime } from "../../core/native-runtime.js";
 import { BlobStore } from "../../core/blob-store.js";
 import { StepExecutor } from "../../core/executor.js";
 import { applyTextPatch, authorizedGitObject, capture } from "../../core/git-text.js";
-import { ALLOWED_OPS } from "../../shared/protocol.js";
-import { verifyCatalogIntegrity, formatCompactCatalog } from "../../shared/tool-catalog.js";
+import { ALLOWED_OPS, PROTOCOL_VERSION } from "../../shared/protocol.js";
+import { TOOL_GROUPS, verifyCatalogIntegrity, formatCompactCatalog } from "../../shared/tool-catalog.js";
+import { formatSlackResponseBlocks, serializedSlackWire } from "../../core/slack-codec.js";
 
 function fixture() {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"gww24-test-"));
@@ -131,18 +132,77 @@ test("Full >200KiB job log is preserved in BlobStore without 128KiB truncation a
   }
 });
 
-test("Protocol contract consistency: TOOL_CATALOG, ALLOWED_OPS, READONLY_OPS, and Playbook stay in sync", () => {
+test("Protocol contract consistency: TOOL_CATALOG, ALLOWED_OPS, READONLY_OPS, Playbook, and full Slack wire budget", async () => {
   const integrity = verifyCatalogIntegrity();
   assert.deepEqual(integrity, { missing: [], extra: [], sideEffectMismatch: [] });
-  const compact = formatCompactCatalog();
-  assert.equal(compact.groups.length, 5);
-  assert.ok(Buffer.byteLength(JSON.stringify(compact), "utf8") < 9000, "Compact catalog must fit inside Slack wire budget");
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gww24-cat-"));
+  const state = path.join(root, "state");
+  const config = ConfigSchema.parse({ worker: {}, slack: { enabled: false }, github: { repository: "a/b", allowed_authors: ["fixture"] }, tools: { adb_path: "unused", dotnet_path: "unused" }, policy: { sensitive_path_patterns: [".env"] }, blobs: { dir: state }, logging: { state_dir: state, logs_dir: root } });
+  const db = new StateDb(path.join(state, "a.db"));
+  const redactor = new Redactor(), logger = new AuditLogger(root, redactor);
+  const policy = new PolicyEngine({ config, db, logger });
+  const blobs = new BlobStore({ dir: state, maxTotalBytes: config.blobs.max_total_bytes, ttlDays: 7, inlineMaxChars: 2500, db, redactor, logger });
+  const exec = new StepExecutor({ config, db, policy, blobStore: blobs, redactor, logger });
+  try {
+    for (const group of [undefined, ...Object.keys(TOOL_GROUPS)]) {
+      const step = await exec.executeStep("req-cat", { id: "p", op: "comm.ping", params: { include_catalog: true, ...(group ? { group } : {}) } }, signal());
+      assert.equal(step.status, "succeeded");
+      assert.equal(step.blob_id, undefined, `Catalog (${group ?? "all"}) must not spill to Blob in step`);
+      const formatted = formatSlackResponseBlocks({
+        protocol: PROTOCOL_VERSION, request_id: "req-cat", session_id: "slack:C0:1", thread_issue: 0,
+        worker: "andylin", status: "succeeded", duration_ms: 5, steps: [step], blobs: [],
+      }, {
+        channelId: "C0CMANADC9G", channelName: "#test", threadTs: "1795887301.209939",
+        maxWireBytes: config.slack.max_wire_bytes - 180,
+        materializeBlob: ({ requestId, stepId, text, mimeType }) => blobs.saveText({ requestId, stepId, text, mimeType }).blob,
+      });
+      assert.equal(formatted.response.steps[0]?.blob_id, undefined, `Catalog (${group ?? "all"}) must fit in full Slack frame without Blob spill`);
+      assert.ok(Buffer.byteLength(serializedSlackWire(formatted, { channelId: "C0CMANADC9G", threadTs: "1795887301.209939" }), "utf8") <= config.slack.max_wire_bytes);
+    }
+  } finally {
+    await exec.cancelActiveJobs();
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
   const playbook = fs.readFileSync(path.resolve("docs/GWW_SLACK_PLAYBOOK.md"), "utf8");
   const section5 = playbook.slice(playbook.indexOf("## 五、"));
   assert.ok(section5.length > 0, "Section 5 quick reference must exist in docs/GWW_SLACK_PLAYBOOK.md");
   const missing = ALLOWED_OPS.filter((op) => !section5.includes(op));
   assert.deepEqual(missing, [], `Missing ALLOWED_OPS in docs/GWW_SLACK_PLAYBOOK.md Section 5: ${missing.join(", ")}`);
   assert.doesNotMatch(playbook, /\bkt\.tools\b|KT-MCP/i, "Playbook must not reference removed KT-MCP/kt.tools");
+});
+
+test("Unified build.* runs via NativeRuntime: promotion, failure stderr/exit_code, and background cancel", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gww24-build-"));
+  const dir = path.join(root, "work"), state = path.join(root, "state");
+  fs.mkdirSync(dir);
+  const config = ConfigSchema.parse({ worker: {}, slack: { enabled: false }, github: { repository: "a/b", allowed_authors: ["fixture"] }, tools: { adb_path: "unused", dotnet_path: process.execPath }, policy: { sensitive_path_patterns: [".env"] }, blobs: { dir: state }, logging: { state_dir: state, logs_dir: root } });
+  const db = new StateDb(path.join(state, "a.db"));
+  const redactor = new Redactor(), logger = new AuditLogger(root, redactor);
+  const policy = new PolicyEngine({ config, db, logger });
+  const blobs = new BlobStore({ dir: state, maxTotalBytes: config.blobs.max_total_bytes, ttlDays: 7, inlineMaxChars: 2500, db, redactor, logger });
+  db.upsertWorkspace({ workspace_id: "fixture", mode: "readwrite", path: dir, allow_exec: true, created_at: Date.now(), authorized_by: "fixture" });
+  const exec = new StepExecutor({ config, db, policy, blobStore: blobs, redactor, logger });
+  try {
+    // 1. Long build promotes past wait_seconds and can be cancelled cleanly
+    const promoted = await exec.executeStep("req-b1", { id: "b1", op: "build.dotnet", workspace: "fixture", wait_seconds: 1, params: { args: ["-e", "setTimeout(()=>console.log('late'), 15000)"] } }, signal());
+    assert.equal(promoted.status, "promoted");
+    assert.ok(promoted.job_id);
+    const cancelled = await exec.executeStep("req-b1c", { id: "c1", op: "job.cancel", workspace: "fixture", params: { job_id: promoted.job_id } }, signal());
+    assert.equal((cancelled.output as { state: string }).state, "cancelled");
+
+    // 2. Failed build preserves exit_code and stderr
+    const failed = await exec.executeStep("req-b2", { id: "b2", op: "build.dotnet", workspace: "fixture", wait_seconds: 10, params: { args: ["-e", "console.error('CS0103: missing symbol'); process.exit(2)"] } }, signal());
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.exit_code, 2);
+    assert.match(JSON.stringify(failed.output), /CS0103/);
+  } finally {
+    await exec.cancelActiveJobs();
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("NativeRuntime.launchProcess supports arbitrary variadic argv under Windows Job Object", async () => {
